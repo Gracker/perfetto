@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Gracker (Chris)
 // This file is part of SmartPerfetto. See LICENSE for details.
 
+import {sleepMs} from '../../base/utils';
 import {getDefaultSmartPerfettoBackendUrl} from '../../core/smartperfetto_backend_url';
 import {
   getSmartPerfettoAuthSessionGeneration, handleSmartPerfettoAuthResponse, withSmartPerfettoAuth,
@@ -39,6 +40,12 @@ export function getChatScope() {
   return {backend, base, headers, key};
 }
 
+class ChatHttpError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
 export class ChatClient {
   readonly scope = getChatScope();
 
@@ -50,13 +57,23 @@ export class ChatClient {
       withSmartPerfettoAuth({...init, headers, cache: 'no-store', redirect: 'error'})));
     if (!response.ok) {
       const reason = await response.json().catch(() => undefined) as {code?: string} | undefined;
-      throw new Error(reason?.code ?? 'CONNECTION_FAILED');
+      throw new ChatHttpError(reason?.code ?? 'CONNECTION_FAILED', response.status);
     }
     return response;
   }
 
   async capabilities(): Promise<Capabilities> {
-    return (await this.request('/capabilities', {signal: AbortSignal.timeout(5000)})).json();
+    const retryDelays = [1000, 3000];
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await (await this.request('/capabilities', {signal: AbortSignal.timeout(5000)})).json();
+      } catch (error) {
+        const delay = retryDelays[attempt];
+        if (!delay || (error instanceof ChatHttpError && error.status < 500)) throw error;
+        await sleepMs(delay);
+        if (getChatScope().key !== this.scope.key) throw new Error('SESSION_CONFIGURATION_CHANGED');
+      }
+    }
   }
 
   async stream(

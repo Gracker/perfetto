@@ -26,6 +26,7 @@ export class Conversation {
   client = new ChatClient();
   capabilities?: Capabilities;
   messages: Message[] = [];
+  previousMessages: Message[] = [];
   draft = '';
   focus: Focus = 'selection';
   traceId?: string;
@@ -60,6 +61,7 @@ export class Conversation {
 
   async loadCapabilities(): Promise<void> {
     const client = this.client;
+    if (this.error === 'CONNECTION_FAILED') this.error = undefined;
     try {
       const result = await client.capabilities();
       if (!this.disposed && client === this.client) this.capabilities = result;
@@ -107,6 +109,7 @@ export class Conversation {
     this.session = undefined;
     if (!keepTrace) this.traceId = undefined;
     this.messages = [];
+    this.previousMessages = [];
     this.pending = false;
     this.stopping = false;
     this.consenting = false;
@@ -126,7 +129,7 @@ export class Conversation {
   }
 
   async attach(): Promise<void> {
-    if (!this.trace || !this.refreshScope() || this.pending || !this.capabilities?.trace) return;
+    if (!this.trace || !this.refreshScope() || this.traceId || this.pending || !this.capabilities?.trace) return;
     const controller = new AbortController();
     this.request = controller;
     this.pending = true;
@@ -144,6 +147,7 @@ export class Conversation {
       if (this.session) this.close(this.session);
       this.session = session;
       this.traceId = id;
+      this.previousMessages = this.messages;
       this.messages = [];
       this.consenting = false;
     } catch (error) {
@@ -179,7 +183,10 @@ export class Conversation {
       this.session = session;
       this.draft = '';
       this.messages.push(item);
-      if (this.messages.length > 60) this.messages.shift();
+      if (this.previousMessages.length + this.messages.length > 60) {
+        if (this.previousMessages.length) this.previousMessages.shift();
+        else this.messages.shift();
+      }
       m.redraw();
       await client.stream(session, item.id, {text, selection},
         AbortSignal.any([controller.signal, AbortSignal.timeout(190_000)]), event => {

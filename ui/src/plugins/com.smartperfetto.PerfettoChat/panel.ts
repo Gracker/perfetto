@@ -26,6 +26,8 @@ function failure(code = ''): string {
     case 'MODEL_NOT_CONFIGURED': return t('请在服务端配置模型地址、名称和密钥。', 'Configure the model URL, name and API key on the backend.');
     case 'MODEL_RATE_LIMITED': return t('模型服务限流或额度不足，请稍后重试。', 'The model service is rate- or quota-limited. Try again later.');
     case 'MODEL_AUTH_FAILED': return t('模型服务拒绝了当前凭据，请检查服务端配置。', 'The model service rejected the backend credentials.');
+    case 'MODEL_REQUEST_LIMIT': return t('本轮模型请求次数已用完。请缩小问题范围后再问。', 'This turn reached its model request limit. Try a narrower question.');
+    case 'TOOL_BUDGET_EXCEEDED': return t('本轮工具调用次数已用完。请缩小问题范围后再问。', 'This turn reached its tool call limit. Try a narrower question.');
     case 'FEATURE_UNAVAILABLE': return t('当前部署未启用此实验。', 'This experiment is disabled for the current deployment.');
     case 'SKILL_RUNTIME_UNAVAILABLE': return t('标准 Perfetto Skills 执行环境不可用。普通对话仍可使用。', 'The standard Perfetto Skills runtime is unavailable. Text chat is available.');
     case 'TRACE_UPLOAD_UNCONFIRMED':
@@ -55,6 +57,8 @@ function focusLabel(selection?: ChatSelection) {
 }
 
 function toolLabel(tool?: string) {
+  if (tool === 'discover_perfetto') return t('正在查找 Perfetto Skills', 'Finding Perfetto Skills');
+  if (tool === 'read_perfetto_result') return t('正在读取查询结果', 'Reading query results');
   if (tool === 'read_perfetto_resource') return t('正在读取 Perfetto Skills', 'Reading Perfetto Skills');
   if (tool) return t('正在查询 Trace', 'Querying trace');
   return t('正在回复', 'Generating reply');
@@ -126,7 +130,13 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
         caps?.enabled && !caps.chat && m('p', failure('MODEL_NOT_CONFIGURED')),
         caps && !caps.enabled && m('p', failure('FEATURE_UNAVAILABLE')),
         !caps && !c.error && m('p', t('正在检查对话服务', 'Checking chat availability')),
-        caps?.chat && !c.messages.length && m('p', trace
+        c.previousMessages.length > 0 && m('details', {open: true}, [
+          m('summary', t('附加前的对话（仅供查看）', 'Chat before attachment (read-only)')),
+          c.previousMessages.map(item => this.message(c, item)),
+        ]),
+        caps?.chat && !c.messages.length && m('p', currentlyAttached
+          ? t('可以询问这份 Trace 或当前选区。', 'Ask about this trace or the current selection.')
+          : trace
           ? t('问一个 Perfetto 问题，或附加当前 Trace 后分析选区。', 'Ask a Perfetto question or attach the trace to analyze a selection.')
           : t('问一个关于 Perfetto 或标准 Skills 的问题。', 'Ask a question about Perfetto or its standard Skills.')),
         m('div', c.messages.map(item => this.message(c, item))),
@@ -144,6 +154,8 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
         ]),
         c.consenting && trace && caps.profile && m('.pf-perfetto-chat__consent', [
           m('strong', trace.traceInfo.traceTitle),
+          c.messages.length > 0 && m('p', t('附加后将开始新对话。前面的问答只在本页保留。',
+            'Attaching starts a new chat. Earlier messages stay on this page for reference.')),
           m('p', t('Trace 文件留在本机。查询结果和本轮选区可能发送给此模型服务。',
             'The trace file stays on this device. Query results and selection context may be sent to this model service.')),
           m('code', caps.profile.origin),
@@ -192,7 +204,10 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
         ]),
       ]),
       (c.error || this.copyFailed) && m('.pf-perfetto-chat__status', {role: 'alert'},
-        c.error ? failure(c.error) : t('复制失败。', 'Copy failed.')),
+        c.error ? failure(c.error) : t('复制失败。', 'Copy failed.'),
+        !caps && c.error === 'CONNECTION_FAILED' && m('button[type=button]', {
+          onclick: () => void c.loadCapabilities(),
+        }, t('重试连接', 'Retry connection'))),
     ]);
   }
 }
