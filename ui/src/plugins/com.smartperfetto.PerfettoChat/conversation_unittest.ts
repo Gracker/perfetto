@@ -154,4 +154,25 @@ describe('attaching a Trace after general chat', () => {
       node.remove();
     }
   });
+
+  it('lets the user edit a failed question without resending it or replacing a draft', () => {
+    vi.spyOn(navigator, 'language', 'get').mockReturnValue('en');
+    const conversation = chat();
+    conversation.messages.push({id: 'turn', text: 'Which thread ran?', status: 'failed', answer: '', references: []});
+    const node = document.createElement('div');
+    const edit = () => Array.from(node.querySelectorAll('button')).find(button => button.textContent === 'Edit question');
+    m.render(node, m(ChatPanel, {conversation}));
+    edit()!.click();
+    expect(conversation.draft).toBe('Which thread ran?');
+    expect(conversation.messages).toHaveLength(1);
+    conversation.draft = 'New question';
+    m.render(node, m(ChatPanel, {conversation}));
+    expect(edit()).toBeUndefined();
+    conversation.draft = '';
+    conversation.previousMessages = conversation.messages;
+    conversation.messages = [];
+    m.render(node, m(ChatPanel, {conversation}));
+    expect(edit()).toBeUndefined();
+    m.render(node, null);
+  });
 });

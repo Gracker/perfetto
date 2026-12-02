@@ -114,9 +114,16 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
     if (this.follow) element.scrollTop = element.scrollHeight;
   }
 
+  private editQuestion(conversation: Conversation, text: string): void {
+    if (conversation.draft || conversation.pending || conversation.consenting) return;
+    conversation.draft = text;
+    this.input?.focus();
+  }
+
   private message(conversation: Conversation, item: Message) {
     const {trace, traceId} = conversation;
     const selection = item.selection;
+    const latestFailure = item.status === 'failed' && item === conversation.messages.at(-1);
     const links = item.references.flatMap(ref => {
       if (!trace || !traceId) return [];
       const range = referenceRange(trace, traceId, ref);
@@ -138,8 +145,13 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
       item.answer && m('.pf-perfetto-chat__answer', m.trust(md.render(item.answer))),
       item.status === 'running' && m('.pf-perfetto-chat__status', {role: 'status'}, toolLabel(item.tool)),
       item.status === 'stopped' && m('.pf-perfetto-chat__status', t('已停止', 'Stopped')),
-      item.status === 'failed' && m('.pf-perfetto-chat__status', failure(item.code)),
+      item.status === 'failed' && m('.pf-perfetto-chat__status', {role: latestFailure ? 'alert' : undefined}, failure(item.code)),
       m('.pf-perfetto-chat__actions', [
+        latestFailure && !conversation.pending && !conversation.consenting && !conversation.draft && m('button[type=button]', {
+            onclick: () => {
+              if (item === conversation.messages.at(-1)) this.editQuestion(conversation, item.text);
+            },
+          }, t('编辑这条问题', 'Edit question')),
         item.answer && item.status !== 'running' && m('button[type=button]', {
           onclick: async () => {
             try {
@@ -198,7 +210,7 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
             : t('要分析一次录制，先打开本地 Trace 文件，再将它附加到对话。', 'To analyze a recording, open a local trace file and attach it to the chat.')),
           !c.draft && !c.pending && m('.pf-perfetto-chat__examples', starterQuestions(selection).map(question =>
             m('button[type=button]', {
-              onclick: () => { c.draft = question; this.input?.focus(); },
+              onclick: () => this.editQuestion(c, question),
             }, question))),
         ]),
         m('div', c.messages.map(item => this.message(c, item))),
