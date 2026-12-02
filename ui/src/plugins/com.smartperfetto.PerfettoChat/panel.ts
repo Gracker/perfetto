@@ -24,6 +24,7 @@ md.renderer.rules.link_open = (tokens, index, options, _env, renderer) => {
 function failure(code = ''): string {
   switch (code) {
     case 'MODEL_NOT_CONFIGURED': return t('请在服务端配置模型地址、名称和密钥。', 'Configure the model URL, name and API key on the backend.');
+    case 'MODEL_CONNECTION_FAILED': return t('本次请求未收到模型服务的响应。稍后可重新发送这个问题。', 'The model service did not respond to a request. You can send this question again later.');
     case 'MODEL_RATE_LIMITED': return t('模型服务限流或额度不足，请稍后重试。', 'The model service is rate- or quota-limited. Try again later.');
     case 'MODEL_AUTH_FAILED': return t('模型服务拒绝了当前凭据，请检查服务端配置。', 'The model service rejected the backend credentials.');
     case 'MODEL_REQUEST_LIMIT': return t('本轮模型请求次数已用完。请缩小问题范围后再问。', 'This turn reached its model request limit. Try a narrower question.');
