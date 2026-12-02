@@ -2260,18 +2260,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       }
       this.state.backendTraceId = pendingTraceId;
 
-      this.addMessage({
-        id: this.generateId(),
-        role: 'assistant',
-        content: uiText(
-          `✅ **已进入 RPC 模式**\n\nTrace 已成功上传并通过 ${this.rpcModeDescription()} 加载。\nAI 助手已就绪，可以开始分析。\n\n试试问我：\n- 这个 Trace 有什么性能问题？\n- 帮我分析启动耗时\n- 有没有卡顿？`,
-          `✅ **RPC mode is active**\n\nThe trace was uploaded and loaded through ${this.rpcModeDescription()}.\nAI Assistant is ready for analysis.\n\nTry asking:\n- What performance issues are present in this trace?\n- Analyze startup latency\n- Are there any janky frames?`,
-        ),
-        timestamp: Date.now(),
-      });
+      this.addRpcModeWelcomeMessage();
 
       this.saveCurrentSession();
-      m.redraw();
       return;
     }
 
@@ -2309,19 +2300,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
             );
           }
 
-          this.addMessage({
-            id: this.generateId(),
-            role: 'assistant',
-            content: uiText(
-              `✅ **已连接到 RPC 模式**\n\n检测到当前 Trace 已通过 ${this.rpcModeDescription()} 加载。\nAI 助手现在可以分析这份 Trace 数据了。\n\n试试问我：\n- 这个 Trace 有什么性能问题？\n- 帮我分析启动耗时\n- 有没有卡顿？`,
-              `✅ **Connected in RPC mode**\n\nThe current trace is loaded through ${this.rpcModeDescription()}.\nAI Assistant can now analyze it.\n\nTry asking:\n- What performance issues are present in this trace?\n- Analyze startup latency\n- Are there any janky frames?`,
-            ),
-            timestamp: Date.now(),
-          });
+          this.addRpcModeWelcomeMessage();
 
           this.saveCurrentSession();
-
-          m.redraw();
           return;
         }
       }
@@ -2519,15 +2500,23 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
    * RPC 模式欢迎消息（无需上传）
    */
   private addRpcModeWelcomeMessage(): void {
-    const content = isSmartPerfettoOidcMode()
-      ? uiText(
-          '✅ **AI 助手已就绪**\n\nViewer 仍使用 WASM；AI 分析使用当前页面独立的 AI 后端连接。\n\n可以开始分析。\n\n试试问我：\n- 这个 Trace 有什么性能问题？\n- 帮我分析启动耗时\n- 有没有卡顿？',
-          '✅ **AI Assistant is ready**\n\nThe Viewer remains on WASM while AI analysis uses this page’s independent backend connection.\n\nYou can start analyzing it now.\n\nTry asking:\n- What performance issues are present in this trace?\n- Analyze startup latency\n- Are there any janky frames?',
-        )
-      : uiText(
-          `✅ **AI 助手已就绪**\n\nTrace 已通过 ${this.rpcModeDescription()} 加载。\n前后端共享同一个 trace_processor。\n\n可以开始分析。\n\n试试问我：\n- 这个 Trace 有什么性能问题？\n- 帮我分析启动耗时\n- 有没有卡顿？`,
-          `✅ **AI Assistant is ready**\n\nThe trace is loaded through ${this.rpcModeDescription()}.\nThe frontend and backend share the same trace_processor.\n\nYou can start analyzing it now.\n\nTry asking:\n- What performance issues are present in this trace?\n- Analyze startup latency\n- Are there any janky frames?`,
-        );
+    let content: string;
+    if (!this.state.backendTraceId) {
+      content = uiText(
+        'Viewer 已打开这份 Trace，分析后端尚未确认连接。',
+        'The trace is open in the Viewer. Its connection to the analysis backend is unconfirmed.',
+      );
+    } else if (isSmartPerfettoOidcMode()) {
+      content = uiText(
+        '**Trace 已连接**。Viewer 仍使用 WASM，当前页面独立的 AI 后端已加载这份 Trace。',
+        '**Trace connected**. The Viewer uses WASM, and this page’s independent analysis backend has loaded the trace.',
+      );
+    } else {
+      content = uiText(
+        `**Trace 已连接**。分析后端已通过 ${this.rpcModeDescription()} 加载这份录制，可供查询。`,
+        `**Trace connected**. The recording is available for queries through ${this.rpcModeDescription()}.`,
+      );
+    }
     this.addMessage({
       id: this.generateId(),
       role: 'assistant',
@@ -2666,8 +2655,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       id: this.generateId(),
       role: 'assistant',
       content: uiText(
-        '⏳ **正在连接 AI 后端…**\n\nTrace 已加载到 WASM 引擎，AI 分析后端正在后台准备中。\n连接成功后将自动启用 AI 分析功能。',
-        '⏳ **Connecting to the AI backend…**\n\nThe trace is loaded in the WASM engine while the AI backend prepares in the background.\nAI analysis will be enabled automatically after it connects.',
+        '⏳ **正在连接 AI 后端…**\n\nTrace 已加载到 WASM 引擎，AI 分析后端正在后台准备中。',
+        '⏳ **Connecting to the AI backend…**\n\nThe trace is loaded in the WASM engine while the AI backend prepares in the background.',
       ),
       timestamp: Date.now(),
       transient: isSmartPerfettoOidcMode(),
@@ -2715,18 +2704,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
             snapshot.traceId,
           );
         }
-        this.addMessage({
-          id: this.generateId(),
-          role: 'assistant',
-          content: uiText(
-            `✅ **AI 后端已连接**\n\nTrace 已通过 ${this.rpcModeDescription()} 加载，AI 分析后端已就绪。\n\n试试问我：\n- 这个 Trace 有什么性能问题？\n- 帮我分析启动耗时\n- 有没有卡顿？`,
-            `✅ **AI backend connected**\n\nThe trace is loaded through ${this.rpcModeDescription()} and the AI backend is ready.\n\nTry asking:\n- What performance issues are present in this trace?\n- Analyze startup latency\n- Are there any janky frames?`,
-          ),
-          timestamp: Date.now(),
-          transient: isSmartPerfettoOidcMode(),
-        });
+        this.addRpcModeWelcomeMessage();
         this.saveCurrentSession();
-        m.redraw();
         void this.postWindowHeartbeat();
 
         if (this.unsubscribeBackendUpload) {

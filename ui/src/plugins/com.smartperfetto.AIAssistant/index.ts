@@ -49,7 +49,7 @@ import {TracePairWorkspaceController} from './trace_pair_workspace_state';
 import {installTracePairFrameRedrawListener} from './trace_pair_workspace';
 import {getAIAssistantSurfacePolicy} from './ai_surface_policy';
 import {sessionManager} from './session_manager';
-import {setUiLanguagePreference} from './ui_language';
+import {setUiLanguagePreference, uiText} from './ui_language';
 import {ConversationPage} from './conversation_page';
 import {PageAuthGate} from './page_auth_lifecycle';
 import {resolveAssistantOpenTarget} from './assistant_navigation';
@@ -298,8 +298,8 @@ export default class implements PerfettoPlugin {
       renderItem: () => {
         const state = getAISharedState();
         const labels: Record<string, string> = {
-          idle: 'AI Ready',
-          ready: 'AI Ready',
+          idle: uiText('AI 助手', 'AI Assistant'),
+          ready: uiText('AI 助手', 'AI Assistant'),
           analyzing: `AI: ${state.currentPhase || 'Analyzing...'}`,
           completed:
             state.issueCount > 0

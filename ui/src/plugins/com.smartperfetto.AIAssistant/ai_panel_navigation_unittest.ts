@@ -2349,12 +2349,27 @@ describe('AIPanel page-scoped backend connection', () => {
       }),
     };
 
+    panel.state.backendTraceId = 'backend-ready';
     panel.addRpcModeWelcomeMessage();
 
     const content = panel.state.messages.at(-1)?.content ?? '';
     expect(content).toContain('Viewer 仍使用 WASM');
     expect(content).toContain('当前页面独立的 AI 后端');
     expect(content).not.toContain('前后端共享同一个 trace_processor');
+  });
+
+  it('reports trace registration independently of model readiness', () => {
+    const panel = createMutableTestPanel() as any;
+    panel.serverStatus = {connected: true, configured: false};
+    panel.state.backendTraceId = null;
+    panel.addRpcModeWelcomeMessage();
+    expect(panel.state.messages.at(-1).content).toContain('尚未确认连接');
+    panel.state.backendTraceId = 'registered';
+    panel.addRpcModeWelcomeMessage();
+    const content = panel.state.messages.at(-1).content;
+    expect(content).toContain('Trace 已连接');
+    expect(content).not.toContain('可以开始分析');
+    expect(content).not.toContain('AI 助手已就绪');
   });
 
   it('keeps full analysis disabled while an OIDC upload candidate is preparing', () => {
