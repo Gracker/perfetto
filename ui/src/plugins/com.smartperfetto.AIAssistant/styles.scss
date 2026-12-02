@@ -2447,6 +2447,29 @@
   white-space: nowrap;
 }
 
+// Anchor to the input-controls container so descriptions fit even in the side panel.
+.ai-analysis-mode-selector { position: static; }
+
+.ai-analysis-mode-menu {
+  width: min(290px, 100%);
+  max-height: min(55vh, 360px);
+  overflow-y: auto;
+}
+
+.ai-mode-menu-copy {
+  flex: 1;
+  min-width: 0;
+  small {
+    display: block;
+    margin-top: 2px;
+    color: var(--chat-text-secondary);
+    font-size: 12px;
+    line-height: 1.4;
+    font-weight: 400;
+    white-space: normal;
+  }
+}
+
 .ai-input {
   width: 100%;
   min-height: 38px;

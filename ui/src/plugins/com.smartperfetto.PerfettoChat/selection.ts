@@ -53,11 +53,16 @@ export interface TraceReference {
   endNs: string;
 }
 
-export function locateReference(trace: Trace, traceId: string, reference: TraceReference): void {
+export function referenceRange(trace: Trace, traceId: string, reference: TraceReference) {
   if (reference.traceId !== traceId || !/^-?\d{1,19}$/.test(reference.startNs) ||
       !/^-?\d{1,19}$/.test(reference.endNs)) return;
   const start = BigInt(reference.startNs) as time;
   const end = BigInt(reference.endNs) as time;
   if (start < trace.traceInfo.start || end > trace.traceInfo.end || end <= start) return;
-  trace.scrollTo({time: {start, end, behavior: 'focus'}});
+  return {start, end};
+}
+
+export function locateReference(trace: Trace, traceId: string, reference: TraceReference): void {
+  const range = referenceRange(trace, traceId, reference);
+  if (range) trace.scrollTo({time: {...range, behavior: 'focus'}});
 }

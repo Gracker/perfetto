@@ -6,7 +6,7 @@ import m from 'mithril';
 import markdownit from 'markdown-it';
 import {copyToClipboard} from '../../base/clipboard';
 import {getLocalTraceAssetSource} from '../../core/trace_asset_source';
-import {captureSelection, locateReference, type ChatSelection, type Focus} from './selection';
+import {captureSelection, locateReference, referenceRange, type ChatSelection, type Focus} from './selection';
 import type {Conversation, Message} from './conversation';
 import './panel.scss';
 
@@ -56,6 +56,46 @@ function focusLabel(selection?: ChatSelection) {
   }
 }
 
+// Keep adjacent nanosecond intervals distinguishable even on long traces.
+function offsetRange(start: bigint, end: bigint, traceStart: bigint): string {
+  const seconds = (time: bigint) => {
+    const offset = time - traceStart;
+    const fraction = (offset % 1_000_000_000n).toString().padStart(9, '0').replace(/0+$/, '');
+    return `+${offset / 1_000_000_000n}${fraction && '.' + fraction}`;
+  };
+  return (start === end ? seconds(start) : seconds(start) + ' – ' + seconds(end)) + ' s';
+}
+
+function focusDescription(focus: Focus, selection: ChatSelection): string {
+  if (focus === 'selection' && selection.kind === 'whole_trace') {
+    return t('未选中事件或区间，本轮将关注整份 Trace。', 'No event or range selected. This question will use the whole trace.');
+  }
+  if (focus === 'visible_window') {
+    return selection.kind === 'visible_window'
+      ? t('发送时使用屏幕上可见的时间段。', 'Uses the time range visible when you send.')
+      : t('可视范围无效，本轮将关注整份 Trace。', 'The visible range is unavailable. This question will use the whole trace.');
+  }
+  if (focus === 'whole_trace') return t('在整份录制中查找证据。', 'Looks for evidence across the recording.');
+  return selection.kind === 'event'
+    ? t('发送时关注时间线上选中的事件。', 'Uses the timeline event selected when you send.')
+    : t('发送时关注时间线上选中的区间。', 'Uses the timeline range selected when you send.');
+}
+
+function starterQuestions(selection?: ChatSelection) {
+  if (!selection) return [
+    t('怎么在时间线上找到卡顿的帧？', 'How do I find a slow frame on the timeline?'),
+    t('怎么区分冷启动和热启动？', 'How can I tell a cold start from a warm start?'),
+  ];
+  if (selection.kind === 'whole_trace') return [
+    t('这份 Trace 记录了哪些进程？', 'Which processes were recorded in this trace?'),
+    t('这份 Trace 里有应用启动吗？耗时多久？', 'Were any app launches recorded, and how long did they take?'),
+  ];
+  return [
+    t('这段时间里哪些线程在运行？', 'Which threads ran during this interval?'),
+    t('这附近有慢帧吗？请给出时间范围。', 'Are there slow frames near here? Give their time ranges.'),
+  ];
+}
+
 function toolLabel(tool?: string) {
   if (tool === 'discover_perfetto') return t('正在查找 Perfetto Skills', 'Finding Perfetto Skills');
   if (tool === 'read_perfetto_result') return t('正在读取查询结果', 'Reading query results');
@@ -68,15 +108,33 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
   private follow = true;
   private copied?: string;
   private copyFailed = false;
+  private input?: HTMLTextAreaElement;
 
   private syncScroll(element: Element): void {
     if (this.follow) element.scrollTop = element.scrollHeight;
   }
 
   private message(conversation: Conversation, item: Message) {
+    const {trace, traceId} = conversation;
+    const selection = item.selection;
+    const links = item.references.flatMap(ref => {
+      if (!trace || !traceId) return [];
+      const range = referenceRange(trace, traceId, ref);
+      if (!range) return [];
+      return [m('button[type=button].pf-perfetto-chat__reference', {
+        key: ref.referenceId,
+        title: `${ref.label} · ${ref.startNs} – ${ref.endNs} ns`,
+        onclick: () => { if (conversation.traceId) locateReference(trace, conversation.traceId, ref); },
+      }, [
+        m('span', t('定位', 'Show'), ' ', offsetRange(range.start, range.end, trace.traceInfo.start)),
+        m('small', ref.label),
+      ])];
+    });
     return m('article.pf-perfetto-chat__round', {key: item.id}, [
       m('.pf-perfetto-chat__question', item.text),
-      item.selection && m('small', focusLabel(item.selection)),
+      selection && m('small', focusLabel(selection),
+        trace && selection.startNs !== undefined && selection.endNs !== undefined &&
+          ' · ' + offsetRange(BigInt(selection.startNs), BigInt(selection.endNs), trace.traceInfo.start)),
       item.answer && m('.pf-perfetto-chat__answer', m.trust(md.render(item.answer))),
       item.status === 'running' && m('.pf-perfetto-chat__status', {role: 'status'}, toolLabel(item.tool)),
       item.status === 'stopped' && m('.pf-perfetto-chat__status', t('已停止', 'Stopped')),
@@ -94,12 +152,10 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
             m.redraw();
           },
         }, this.copied === item.id ? t('已复制', 'Copied') : t('复制', 'Copy')),
-        ...item.references.map(ref => m('button[type=button]', {
-          title: ref.label,
-          onclick: () => {
-            if (conversation.trace && conversation.traceId) locateReference(conversation.trace, conversation.traceId, ref);
-          },
-        }, t('在时间线查看', 'View on timeline'), ' · ', ref.label)),
+      ]),
+      links.length > 0 && m('details.pf-perfetto-chat__evidence', {open: links.length === 1}, [
+        m('summary', t('时间线证据', 'Timeline evidence') + ` (${links.length})`),
+        m('.pf-perfetto-chat__links', links),
       ]),
     ]);
   }
@@ -108,14 +164,15 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
     c.checkScope();
     const caps = c.capabilities;
     const trace = c.trace;
-    const currentlyAttached = trace && c.traceId;
+    const selection = trace && c.traceId ? captureSelection(trace, c.traceId, c.focus) : undefined;
     const active = c.messages.at(-1)?.status === 'running';
     const usableSource = trace && getLocalTraceAssetSource(trace.traceInfo);
     return m('section.pf-perfetto-chat', {'aria-label': title()}, [
       m('header.pf-perfetto-chat__header', [
         m('.pf-perfetto-chat__heading', [
           m('h2', title()),
-          caps?.profile && m('small', {title: caps.profile.origin}, caps.profile.model),
+          caps?.profile && m('small', {title: caps.profile.origin},
+            selection ? t('Trace 问答', 'Trace questions') : t('普通问答', 'General questions'), ' · ', caps.profile.model),
         ]),
         caps?.chat && m('button[type=button]', {onclick: () => c.reset(true)}, t('新对话', 'New chat')),
       ]),
@@ -134,15 +191,20 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
           m('summary', t('附加前的对话（仅供查看）', 'Chat before attachment (read-only)')),
           c.previousMessages.map(item => this.message(c, item)),
         ]),
-        caps?.chat && !c.messages.length && m('p', currentlyAttached
-          ? t('可以询问这份 Trace 或当前选区。', 'Ask about this trace or the current selection.')
-          : trace
-          ? t('问一个 Perfetto 问题，或附加当前 Trace 后分析选区。', 'Ask a Perfetto question or attach the trace to analyze a selection.')
-          : t('问一个关于 Perfetto 或标准 Skills 的问题。', 'Ask a question about Perfetto or its standard Skills.')),
+        caps?.chat && !c.messages.length && !c.consenting && m('.pf-perfetto-chat__start', [
+          m('p', selection ? t('想在这份 Trace 里确认什么？', 'What would you like to check in this trace?')
+            : t('可以直接问 Perfetto 的用法。', 'Ask how to use Perfetto.')),
+          !selection && caps.trace && (!trace || usableSource) && m('p', trace ? t('附加当前 Trace 后，就能查询这次录制的数据。', 'Attach the current trace to ask about this recording.')
+            : t('要分析一次录制，先打开本地 Trace 文件，再将它附加到对话。', 'To analyze a recording, open a local trace file and attach it to the chat.')),
+          !c.draft && !c.pending && m('.pf-perfetto-chat__examples', starterQuestions(selection).map(question =>
+            m('button[type=button]', {
+              onclick: () => { c.draft = question; this.input?.focus(); },
+            }, question))),
+        ]),
         m('div', c.messages.map(item => this.message(c, item))),
       ]),
       caps?.chat && m('.pf-perfetto-chat__composer', [
-        trace && !currentlyAttached && m('.pf-perfetto-chat__actions', [
+        trace && !selection && !c.consenting && m('.pf-perfetto-chat__actions', [
           m('button[type=button]', {
             disabled: c.pending || !caps.trace || !usableSource,
             title: !usableSource ? failure('TRACE_SOURCE_UNSUPPORTED') :
@@ -165,7 +227,7 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
             m('button[type=button]', {onclick: () => c.cancelAttachment()}, t('取消', 'Cancel')),
           ]),
         ]),
-        currentlyAttached && trace && c.traceId && m('.pf-perfetto-chat__attachment', [
+        selection && trace && m('.pf-perfetto-chat__attachment', [
           m('strong', {title: trace.traceInfo.traceTitle}, trace.traceInfo.traceTitle),
           m('button[type=button]', {onclick: () => c.reset()}, t('移除 Trace', 'Remove trace')),
           m('label', [
@@ -179,12 +241,13 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
               m('option[value=visible_window]', t('当前可视范围', 'Visible range')),
             ]),
           ]),
-          c.focus === 'selection' && m('small', focusLabel(captureSelection(trace, c.traceId, c.focus))),
+          m('small.pf-perfetto-chat__focus-hint', focusDescription(c.focus, selection)),
         ]),
         m('form', {onsubmit: (event: Event) => { event.preventDefault(); void c.send(); }}, [
           m('textarea', {
             'aria-label': t('问题', 'Question'),
-            placeholder: t('输入问题', 'Ask a question'),
+            placeholder: selection ? t('询问这份 Trace…', 'Ask about this trace…') : t('询问 Perfetto 的用法…', 'Ask about Perfetto…'),
+            oncreate: (vnode: m.VnodeDOM) => { this.input = vnode.dom as HTMLTextAreaElement; },
             value: c.draft,
             maxlength: 4000,
             rows: 2,
@@ -200,7 +263,8 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
             disabled: c.stopping,
             onclick: () => void c.stop(),
           }, c.stopping ? t('正在停止', 'Stopping') : t('停止', 'Stop'))
-            : m('button[type=submit]', {disabled: c.pending || !c.draft.trim()}, t('发送', 'Send')),
+            : m('button[type=submit]', {disabled: c.pending || c.consenting || !c.draft.trim()},
+              c.pending && !c.consenting ? t('正在发送', 'Sending') : t('发送', 'Send')),
         ]),
       ]),
       (c.error || this.copyFailed) && m('.pf-perfetto-chat__status', {role: 'alert'},

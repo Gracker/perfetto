@@ -30,6 +30,12 @@
     padding: 4px 7px;
   }
   button:not([disabled]) { cursor: pointer; }
+  button:not([disabled]):hover { background: var(--pf-color-background-secondary); }
+  button[type=submit]:not([disabled]) {
+    background: var(--pf-color-primary);
+    color: var(--pf-color-text-on-primary);
+    border-color: transparent;
+  }
   button[disabled] { opacity: .55; }
   button:focus-visible, select:focus-visible, textarea:focus-visible {
     outline: 2px solid currentColor;
@@ -57,6 +63,33 @@
   overscroll-behavior: contain;
   padding-block: 6px;
 }
+
+.pf-perfetto-chat__start {
+  margin-block: 12px;
+  p:first-child { font-weight: 600; }
+}
+
+.pf-perfetto-chat__examples,
+.pf-perfetto-chat__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  button {
+    max-inline-size: 100%;
+    text-align: start;
+    overflow-wrap: anywhere;
+    padding: 6px 9px;
+  }
+}
+
+.pf-perfetto-chat__evidence {
+  margin-block-start: 8px;
+  summary { cursor: pointer; }
+  .pf-perfetto-chat__links { margin-block-start: 6px; }
+  small { display: block; }
+}
+
+.pf-perfetto-chat__focus-hint { flex-basis: 100%; }
 
 .pf-perfetto-chat__round {
   border-block-start: 1px solid var(--pf-color-border);

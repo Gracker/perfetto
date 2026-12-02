@@ -3,6 +3,7 @@
 
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import m from 'mithril';
+import {defer} from '../../base/deferred';
 import type {Trace} from '../../public/trace';
 import {setSmartPerfettoWorkspaceId} from '../../core/smartperfetto_request_context';
 import {Conversation} from './conversation';
@@ -42,6 +43,7 @@ describe('attaching a Trace after general chat', () => {
     const conversation = chat();
     conversation.draft = 'Private earlier question';
     await conversation.send();
+    conversation.consenting = true;
     await conversation.attach();
     const node = document.createElement('div');
     m.render(node, m(ChatPanel, {conversation}));
@@ -81,19 +83,75 @@ describe('attaching a Trace after general chat', () => {
     const conversation = chat();
     conversation.draft = 'Before attachment';
     await conversation.send();
+    conversation.consenting = true;
     await conversation.attach();
     expect(conversation.traceId).toBeUndefined();
     expect(conversation.previousMessages).toEqual([]);
     expect(conversation.messages.map(m => m.text)).toEqual(['Before attachment']);
     expect(request.mock.calls.map(([path]) => path)).toEqual(['/sessions', '/sessions']);
+    conversation.cancelAttachment();
     conversation.draft = 'After failed attachment';
     await conversation.send();
     expect(stream.mock.calls.map(([id]) => id)).toEqual(['general', 'general']);
+    conversation.consenting = true;
     await conversation.attach();
     expect(conversation.previousMessages.map(m => m.text)).toEqual(['Before attachment', 'After failed attachment']);
     expect(conversation.messages).toEqual([]);
     expect(conversation.traceId).toBe('trace-a');
     expect(request.mock.calls.at(-1)?.[0]).toBe('/sessions/general');
     conversation.dispose();
+  });
+
+  it('holds a question during attachment confirmation and keeps edits made while opening a session', async () => {
+    vi.spyOn(m, 'redraw').mockImplementation(() => {});
+    const opening = defer<Response>();
+    const request = vi.spyOn(ChatClient.prototype, 'request').mockReturnValue(opening);
+    const stream = vi.spyOn(ChatClient.prototype, 'stream').mockResolvedValue(undefined);
+    const conversation = chat();
+    conversation.consenting = true;
+    conversation.draft = 'First question';
+    const held = conversation.send();
+    expect(request).not.toHaveBeenCalled();
+    await held;
+    conversation.cancelAttachment();
+    const sending = conversation.send();
+    conversation.draft = 'Next question';
+    conversation.cancelAttachment();
+    opening.resolve(Response.json({sessionId: 'general'}));
+    await sending;
+    expect(stream).toHaveBeenCalledOnce();
+    expect(conversation.messages.map(message => message.text)).toEqual(['First question']);
+    expect(conversation.draft).toBe('Next question');
+    conversation.dispose();
+  });
+
+  it('prefills editable examples and distinguishes observed intervals from the same query', () => {
+    vi.spyOn(m, 'redraw').mockImplementation(() => {});
+    const conversation = chat();
+    const node = document.createElement('div');
+    document.body.appendChild(node);
+    try {
+      m.render(node, m(ChatPanel, {conversation}));
+      const example = node.querySelector<HTMLButtonElement>('.pf-perfetto-chat__examples button')!;
+      example.click();
+      expect(conversation.draft).toEqual(example.textContent);
+      expect(document.activeElement).toBe(node.querySelector('textarea'));
+      expect(conversation.messages).toHaveLength(0);
+      conversation.traceId = 'trace-a';
+      const reference = {traceId: 'trace-a', label: 'query/example', startNs: '1', endNs: '2'};
+      conversation.messages = [{id: 'turn', text: 'Where?', answer: 'Observed.', status: 'complete',
+        references: [{...reference, referenceId: 'ref-1'}, {...reference, referenceId: 'ref-2', endNs: '3'},
+          {...reference, referenceId: 'old', traceId: 'trace-old'}]}];
+      m.render(node, m(ChatPanel, {conversation}));
+      const links = Array.from(node.querySelectorAll('.pf-perfetto-chat__reference'), el => el.textContent);
+      expect(links).toHaveLength(2);
+      expect(links[0]).toContain('+0.000000001 – +0.000000002 s');
+      expect(links[1]).toContain('+0.000000001 – +0.000000003 s');
+      expect(links.every(label => label?.includes(reference.label))).toBe(true);
+    } finally {
+      conversation.dispose();
+      m.render(node, null);
+      node.remove();
+    }
   });
 });

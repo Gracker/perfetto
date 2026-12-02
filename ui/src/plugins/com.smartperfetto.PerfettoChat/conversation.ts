@@ -122,6 +122,7 @@ export class Conversation {
   }
 
   cancelAttachment(): void {
+    if (!this.consenting) return;
     this.request?.abort();
     this.request = undefined;
     this.consenting = false;
@@ -129,7 +130,7 @@ export class Conversation {
   }
 
   async attach(): Promise<void> {
-    if (!this.trace || !this.refreshScope() || this.traceId || this.pending || !this.capabilities?.trace) return;
+    if (!this.trace || !this.refreshScope() || !this.consenting || this.traceId || this.pending || !this.capabilities?.trace) return;
     const controller = new AbortController();
     this.request = controller;
     this.pending = true;
@@ -166,12 +167,13 @@ export class Conversation {
 
   async send(): Promise<void> {
     const text = this.draft.trim();
-    if (!this.refreshScope() || !text || this.pending || !this.capabilities?.chat) return;
+    if (!this.refreshScope() || !text || this.pending || this.consenting || !this.capabilities?.chat) return;
     const controller = new AbortController();
     this.request = controller;
     const client = this.client;
     this.pending = true;
     this.error = undefined;
+    this.draft = '';
     const selection = this.trace && this.traceId ? captureSelection(this.trace, this.traceId, this.focus) : undefined;
     const item: Message = {id: crypto.randomUUID(), text, selection, answer: '', references: [], status: 'running'};
     try {
@@ -181,7 +183,6 @@ export class Conversation {
         return;
       }
       this.session = session;
-      this.draft = '';
       this.messages.push(item);
       if (this.previousMessages.length + this.messages.length > 60) {
         if (this.previousMessages.length) this.previousMessages.shift();
@@ -211,6 +212,7 @@ export class Conversation {
           item.status = 'failed';
           item.code = code;
         } else {
+          this.draft ||= text;
           this.error = code;
         }
       }

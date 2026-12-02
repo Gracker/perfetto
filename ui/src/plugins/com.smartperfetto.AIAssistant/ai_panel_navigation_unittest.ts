@@ -992,6 +992,19 @@ describe('AIPanel analysis mode menu', () => {
     document.body.innerHTML = '';
   });
 
+  it('exposes the current choice and a visible explanation for every mode', () => {
+    const panel = new AIPanel() as any;
+    panel.state.showAnalysisModeMenu = true;
+    panel.state.analysisMode = 'fast';
+    const root = document.createElement('div');
+    m.render(root, panel.renderAnalysisModeSelector());
+    expect(root.querySelector('.ai-mode-trigger')?.getAttribute('aria-expanded')).toBe('true');
+    expect(root.querySelector('[aria-pressed="true"]')?.textContent).toContain('快速');
+    expect(root.querySelectorAll('[aria-pressed="false"]')).toHaveLength(3);
+    expect(root.querySelectorAll('.ai-mode-menu-item small')).toHaveLength(4);
+    m.render(root, null);
+  });
+
   it('closes on Escape without changing other keys', () => {
     const panel = new AIPanel() as any;
 

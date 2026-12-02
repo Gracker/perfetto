@@ -6687,8 +6687,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
         icon: '💬',
         label: uiText('对话', 'Chat'),
         title: uiText(
-          '先理解和回答；需要信息时会停下来问你，必要时再建议完整分析',
-          'Understand and answer first; pause for clarification and recommend full analysis only when needed.',
+          '先讲现象或问概念，需要线索时再追问。',
+          'Describe a symptom or ask about a concept. Clarify as you go.',
         ),
       },
       {
@@ -6696,8 +6696,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
         icon: '⚡',
         label: uiText('快速', 'Fast'),
         title: uiText(
-          '使用较紧凑的分析预算；问题范围和已授权能力保持不变',
-          'Use a smaller analysis budget while preserving the question scope and authorized capabilities.',
+          '用较少步骤查一个事实，例如进程名。',
+          'Check a fact, such as a process name, in fewer steps.',
         ),
       },
       {
@@ -6705,8 +6705,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
         icon: '🔍',
         label: uiText('完整', 'Full'),
         title: uiText(
-          '使用更充足的分析预算；问题范围和已授权能力保持不变',
-          'Use a larger analysis budget while preserving the question scope and authorized capabilities.',
+          '有明确现象时，深入追查启动慢或卡顿的原因。',
+          'Investigate a known symptom, such as a slow launch or jank.',
         ),
       },
       {
@@ -6714,17 +6714,18 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
         icon: '🤖',
         label: uiText('智能', 'Auto'),
         title: uiText(
-          '按本轮问题自动选择分析预算',
-          'Choose the analysis budget automatically for the current question.',
+          '拿不准要查多深时，由系统按问题选择分析预算。',
+          'Let the system choose how much analysis your question needs.',
         ),
       },
     ] as const;
     const currentMode = modes.find((mode) => mode.id === current) ?? modes[0];
-    return m('div.ai-mode-selector', [
+    return m('div.ai-mode-selector.ai-analysis-mode-selector', [
       m(
         'button.ai-mode-trigger',
         {
           title: uiText('选择分析模式', 'Select analysis mode'),
+          'aria-expanded': String(this.state.showAnalysisModeMenu),
           onclick: (e: MouseEvent) => {
             e.preventDefault();
             e.stopPropagation();
@@ -6739,7 +6740,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       ),
       this.state.showAnalysisModeMenu
         ? m(
-            'div.ai-mode-menu',
+            'div.ai-mode-menu.ai-analysis-mode-menu',
             modes.map((mode) => {
               const active = current === mode.id;
               return m(
@@ -6748,7 +6749,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                   class: [active ? 'active' : '', disabled ? 'disabled' : '']
                     .filter(Boolean)
                     .join(' '),
-                  title: mode.title,
+                  'aria-pressed': String(active),
                   disabled,
                   onclick: (e: MouseEvent) => {
                     e.preventDefault();
@@ -6761,7 +6762,10 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                 },
                 [
                   m('span.ai-mode-menu-icon', mode.icon),
-                  m('span.ai-mode-menu-label', mode.label),
+                  m('span.ai-mode-menu-copy', [
+                    m('span.ai-mode-menu-label', mode.label),
+                    m('small', mode.title),
+                  ]),
                   active ? m('i.pf-icon', 'check') : null,
                 ],
               );
