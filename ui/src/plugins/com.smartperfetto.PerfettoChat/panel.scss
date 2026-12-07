@@ -89,6 +89,12 @@
   small { display: block; }
 }
 
+.pf-perfetto-chat__queries {
+  margin-block: 6px;
+  padding-inline-start: 20px;
+  overflow-wrap: anywhere;
+}
+
 .pf-perfetto-chat__focus-hint { flex-basis: 100%; }
 
 .pf-perfetto-chat__round {

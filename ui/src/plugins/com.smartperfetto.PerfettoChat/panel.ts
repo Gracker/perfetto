@@ -145,8 +145,9 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
           ' · ' + offsetRange(BigInt(selection.startNs), BigInt(selection.endNs), trace.traceInfo.start)),
       item.answer && m('.pf-perfetto-chat__answer', m.trust(md.render(item.answer))),
       item.status === 'running' && m('.pf-perfetto-chat__status', {role: 'status'}, toolLabel(item.tool)),
-      item.status === 'stopped' && m('.pf-perfetto-chat__status', t('已停止', 'Stopped')),
-      item.status === 'failed' && m('.pf-perfetto-chat__status', {role: latestFailure ? 'alert' : undefined}, failure(item.code)),
+      item.status === 'stopped' && m('.pf-perfetto-chat__status',
+        item.answer ? t('已停止，以上回复未完成。', 'Stopped. The reply above is incomplete.') : t('已停止', 'Stopped')),
+      item.status === 'failed' && m('.pf-perfetto-chat__status', {role: latestFailure ? 'alert' : undefined}, item.answer && t('以上回复未完成。', 'The reply above is incomplete. '), failure(item.code)),
       m('.pf-perfetto-chat__actions', [
         latestFailure && !conversation.pending && !conversation.consenting && !conversation.draft && m('button[type=button]', {
             onclick: () => {
@@ -165,6 +166,13 @@ export class ChatPanel implements m.ClassComponent<{conversation: Conversation}>
             m.redraw();
           },
         }, this.copied === item.id ? t('已复制', 'Copied') : t('复制', 'Copy')),
+      ]),
+      item.queries?.length && m('details.pf-perfetto-chat__evidence', [
+        m('summary', t('查看已执行的查询', 'Show recorded queries') + ` (${item.queries.length})`),
+        m('ul.pf-perfetto-chat__queries', item.queries.map(({queryId, rowCount}) =>
+          m('li', [m('code', queryId), ' · ', rowCount === 0
+            ? t('没有匹配行', 'No matching rows')
+            : t(`返回 ${rowCount} 行`, `${rowCount} ${rowCount === 1 ? 'row' : 'rows'} returned`)]))),
       ]),
       links.length > 0 && m('details.pf-perfetto-chat__evidence', {open: links.length === 1}, [
         m('summary', t('时间线证据', 'Timeline evidence') + ` (${links.length})`),

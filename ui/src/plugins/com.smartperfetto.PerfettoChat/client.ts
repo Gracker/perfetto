@@ -20,10 +20,14 @@ export interface Capabilities {
   profile?: {id: string; model: string; origin: string; revision: string};
 }
 
+export interface QueryReceipt {queryId: string; rowCount: number}
+
 export type TurnEvent = {
   version: number; sessionId: string; clientTurnId: string; seq: number;
 } & (
   | {type: 'turn_started'}
+  | {type: 'answer_reset'}
+  | {type: 'trace_query_results'; traceId: string; queries: QueryReceipt[]}
   | {type: 'answer_delta'; delta: string}
   | {type: 'tool_status'; tool: string}
   | ({type: 'trace_reference'} & TraceReference)

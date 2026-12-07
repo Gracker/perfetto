@@ -5,7 +5,7 @@
 import m from 'mithril';
 import type {Trace} from '../../public/trace';
 import {getCurrentAsset} from './attachment';
-import {ChatClient, getChatScope, type Capabilities} from './client';
+import {ChatClient, getChatScope, type Capabilities, type QueryReceipt} from './client';
 import {captureSelection, type ChatSelection, type Focus, type TraceReference} from './selection';
 
 export interface Message {
@@ -14,6 +14,7 @@ export interface Message {
   selection?: ChatSelection;
   answer: string;
   references: TraceReference[];
+  queries?: QueryReceipt[];
   status: 'running' | 'complete' | 'stopped' | 'failed';
   code?: string;
   tool?: string;
@@ -194,7 +195,11 @@ export class Conversation {
           if (this.request !== controller || !this.refreshScope()) return;
           switch (event.type) {
             case 'turn_started': break;
-            case 'answer_delta': item.answer += event.delta; break;
+            case 'answer_reset': item.answer = ''; break;
+            case 'answer_delta': item.answer += event.delta; item.tool = undefined; break;
+            case 'trace_query_results':
+              if (this.traceId === event.traceId) (item.queries ??= []).push(...event.queries);
+              break;
             case 'tool_status': item.tool = event.tool; break;
             case 'trace_reference': if (this.traceId === event.traceId) item.references.push(event); break;
             case 'turn_completed': item.answer = event.answer; item.status = 'complete'; break;

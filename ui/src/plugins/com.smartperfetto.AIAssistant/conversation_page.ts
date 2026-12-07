@@ -146,6 +146,8 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
     () => this.ensureConversationRestored(),
   );
   private input = '';
+  private composer?: HTMLTextAreaElement;
+  private restoringQuestion?: {query: string; ordinal: number};
   /** Only an explicit, reauthorized work-item open may retain an attached Trace on send. */
   private explicitContinuationSessionId?: string;
   private isComposing = false;
@@ -243,6 +245,12 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
     m.redraw();
   }
 
+  // Only an explicitly continued session can carry its saved trace into a new question.
+  private get nextTraceId(): string | undefined {
+    return this.explicitContinuationSessionId && this.explicitContinuationSessionId === this.store.sessionId &&
+      this.restoreContextKey === analysisAuthorizationKey(this.currentSelection()) ? this.store.traceId : undefined;
+  }
+
   view({attrs}: m.Vnode<{app: App}>): m.Children {
     const workAuthority = this.authLifecycle.capture();
     const workSourceKey = analysisAuthorizationKey(loadAnalysisContext(this.settings.backendUrl,
@@ -259,9 +267,13 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
       m('header.ai-conversation-page-header', [
         m('div', [
           m('h1', uiText('AI 对话', 'AI Conversation')),
-          m('p', this.store.traceId ? uiText('此对话已附加 Trace。', 'This conversation has an attached trace.') : uiText(
-            '当前未附加 Trace。可以讨论需求、性能原理、分析方法和已授权源码；Trace 结论会明确标注证据边界。',
-            'No trace is attached. Discuss requirements, performance concepts, analysis methods, or authorized source code; trace claims will state their evidence boundary.',
+          m('p', this.nextTraceId ? uiText('此对话已附加 Trace。', 'This conversation has an attached trace.')
+            : this.store.traceId ? uiText(
+              '历史对话附加过 Trace。在这里直接提问会开始不带 Trace 的新对话。要继续查原录制，请在「工作概览」打开原对话，选择「继续此对话」。',
+              'The previous conversation used a trace. Asking here starts a chat without it. To use its trace, open it in Work overview and choose Continue this conversation.',
+            ) : uiText(
+            '当前未附加 Trace。可以问性能原理、分析方法，或讨论已授权的源码。',
+            'No trace attached. Ask about performance, plan an investigation, or discuss source code you have authorized.',
           )),
         ]),
         m('div.ai-conversation-page-header-actions', [
@@ -297,11 +309,24 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
               ...this.store.messages.map((message) => renderThreadMessage(message)),
             ]
           : m('div.ai-conversation-page-empty', [
-              m('h2', uiText('从问题开始，不从流程开始', 'Start with the question, not a workflow')),
+              m('h2', uiText('你想排查什么现象？', 'What would you like to investigate?')),
               m('p', uiText(
-                '我会先理解你的目标；信息不够时会停下来问你，而不是自行跑完整分析。',
-                'The assistant first understands your goal and pauses for missing information instead of launching a full analysis by itself.',
+                '可以直接描述现象，不用先选模式。需要从录制中深入查因时，可在时间线的 AI 助手里选「完整」。',
+                'Describe the symptom to start. For a detailed investigation of a recording, choose Full in the timeline’s AI Assistant.',
               )),
+              !this.input && !this.activeReceipt && m('.ai-conversation-page-examples', (
+                this.nextTraceId ? [
+                  uiText('这份 Trace 能帮我确认哪些问题？', 'What can I check in this trace?'),
+                  uiText('如何缩小这次卡顿的排查范围？', 'How can I narrow down this jank investigation?'),
+                ] : [
+                  uiText('列表滑动偶尔卡一下，我应该先录哪些数据？', 'My list stutters when scrolling. What should I record first?'),
+                  uiText('怎么区分主线程忙和等 CPU？', 'How can I tell a busy main thread from one waiting for CPU?'),
+                ]
+              ).map(question => m('button[type=button]', {onclick: () => {
+                if (this.input || this.activeReceipt || this.store.messages.length) return;
+                this.input = question;
+                this.composer?.focus();
+              }}, question))),
             ]),
       ),
       pendingHandoff
@@ -341,6 +366,8 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
       })),
       m('footer.ai-conversation-page-composer', [
         m('textarea', {
+          'aria-label': uiText('问题', 'Question'),
+          oncreate: (vnode: m.VnodeDOM) => { this.composer = vnode.dom as HTMLTextAreaElement; },
           value: this.input,
           placeholder: uiText(
             '输入问题；Enter 发送，Shift+Enter 换行',
@@ -607,7 +634,8 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
   }
 
   private async send(): Promise<void> {
-    const query = this.input.trim();
+    const submitted = this.input;
+    const query = submitted.trim();
     if (!query) return;
     const authority = this.authLifecycle.capture();
     if (!authority) {
@@ -618,17 +646,23 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
       return;
     }
     const restoreOrdinal = this.restoreOrdinal;
+    // Enter can repeat while the saved conversation is still being fetched.
+    if (this.restoringQuestion?.query === query && this.restoringQuestion.ordinal === restoreOrdinal) return;
+    const pending = this.restoringQuestion = {query, ordinal: restoreOrdinal};
     try {
       await this.ensureConversationRestored();
     } catch {
       return; // Preserve the query and the explicit recovery notice; never fork.
+    } finally {
+      if (this.restoringQuestion === pending) this.restoringQuestion = undefined;
     }
     if (restoreOrdinal !== this.restoreOrdinal || !this.authLifecycle.isCurrent(authority)) return;
     this.resetControls();
     const controller = this.authLifecycle.createAbortController(authority);
     this.activeController?.abort();
     this.activeController = controller;
-    if (this.store.traceId && this.explicitContinuationSessionId !== this.store.sessionId) {
+    const traceId = this.nextTraceId;
+    if (this.store.traceId && !traceId) {
       this.startQueue.reset();
       this.store = {...this.store, sessionId: undefined, conversationId: undefined, traceId: undefined};
       saveConversationStore(this.store);
@@ -644,7 +678,7 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
       this.settings.backendUrl,
       authority.context,
     );
-    this.input = '';
+    if (this.input === submitted) this.input = '';
     this.error = '';
     this.store = appendConversationMessage(this.settings.backendUrl, {
       id: messageId('user'),
@@ -660,7 +694,7 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
         apiKey: this.settings.backendApiKey,
       }, {
         query,
-        ...(this.explicitContinuationSessionId === this.store.sessionId && this.store.traceId ? {traceId: this.store.traceId} : {}),
+        ...(traceId ? {traceId} : {}),
         analysisContext,
       });
       if (

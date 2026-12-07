@@ -125,6 +125,25 @@ afterEach(() => {
 });
 
 describe('ConversationPage OIDC lifecycle', () => {
+  it('offers editable first questions without sending, changing modes or overwriting a draft', () => {
+    const page = new ConversationPage() as any;
+    const send = vi.spyOn(page, 'send');
+    document.body.appendChild(renderRoot);
+    try {
+      const sample = renderPage(page).querySelector<HTMLButtonElement>('.ai-conversation-page-examples button')!;
+      sample.click();
+      expect(document.activeElement).toBe(renderRoot.querySelector('textarea'));
+      expect(page.input).toBe(sample.textContent);
+      page.input = 'My draft';
+      sample.click();
+      expect(page.input).toBe('My draft');
+      expect(renderPage(page).querySelector('.ai-conversation-page-examples')).toBeNull();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      renderRoot.remove();
+    }
+  });
+
   it('opens an empty dual-trace launcher without an active trace in local mode', () => {
     window.__SMARTPERFETTO_CONFIG__ = {
       oidcEnabled: false,
@@ -786,6 +805,33 @@ describe('ConversationPage work overview continuation', () => {
       traceContext: {kind: 'attached', traceId: 'selected-trace'}, history: [{role: 'assistant', content: 'Selected answer'}],
       historyOmittedMessages: 0, sourceSelection: {codeAwareMode: source, codebaseIds: source === 'off' ? [] : ['private-source'], knowledgeSourceIds: []}}));
   }
+  it('previews a trace-less next turn for restored history and preserves edits while restoring', async () => {
+    const restore = deferredResponse();
+    const posts: Record<string, unknown>[] = [];
+    vi.stubGlobal('fetch', vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      if (String(url).includes('/stream?')) return streamResponse();
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return startResponse('new-session');
+      }
+      return restore.promise;
+    }));
+    saveConversationStore({backendUrl: 'http://backend', sessionId: 'selected-conversation',
+      traceId: 'selected-trace', messages: [], updatedAt: Date.now()});
+    const page = createPage();
+    page.input = '  First question  ';
+    const sending = page.send();
+    const repeatedEnter = page.send();
+    page.input = 'Next question';
+    restore.resolve(selectedDetail());
+    await page.ensureConversationRestored();
+    await Promise.all([sending, repeatedEnter]);
+    expect(posts).toEqual([expect.objectContaining({query: 'First question'})]);
+    expect(posts[0]).not.toHaveProperty('traceId');
+    expect(posts[0]).not.toHaveProperty('sessionId');
+    expect(page.input).toBe('Next question');
+    page.onremove();
+  });
   it('keeps an explicit attached Trace, draft and source binding until the next user turn', async () => {
     const posts: any[] = [];
     const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
@@ -795,6 +841,10 @@ describe('ConversationPage work overview continuation', () => {
     }); vi.stubGlobal('fetch', fetch);
     const page = createPage(); await page.ensureConversationRestored(); page.input = 'Keep my draft';
     await page.continueWorkConversation('selected-conversation', new AbortController().signal);
+    const explicitlyOpened = page.explicitContinuationSessionId;
+    page.explicitContinuationSessionId = undefined;
+    expect(renderPage(page).querySelector('header p')?.textContent).toMatch(/不带 Trace|without it/);
+    page.explicitContinuationSessionId = explicitlyOpened;
     expect(posts).toEqual([]); expect(page.input).toBe('Keep my draft'); expect(page.store.traceId).toBe('selected-trace');
     expect(renderPage(page).textContent).toMatch(/已附加 Trace|attached trace/);
     expect(page.sessionControlBinding.sessionId).toBe('selected-conversation'); await page.send();

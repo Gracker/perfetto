@@ -155,6 +155,40 @@ describe('attaching a Trace after general chat', () => {
     }
   });
 
+  it('separates query results, interim commentary and unfinished answers by turn and trace', async () => {
+    vi.spyOn(m, 'redraw').mockImplementation(() => {});
+    vi.spyOn(ChatClient.prototype, 'request').mockResolvedValue(Response.json({sessionId: 'attached'}));
+    vi.spyOn(ChatClient.prototype, 'stream').mockImplementation(async (sessionId, clientTurnId, _body, _signal, emit) => {
+      const turn = {version: 1, seq: 1, sessionId, clientTurnId};
+      emit({...turn, type: 'answer_delta', delta: 'I will query the trace.'});
+      emit({...turn, type: 'answer_reset'});
+      expect(conversation.messages[0]!.answer).toBe('');
+      emit({...turn, type: 'tool_status', tool: 'query_trace'});
+      emit({...turn, type: 'trace_query_results', traceId: 'old', queries: [{queryId: 'other/private', rowCount: 9}]});
+      emit({...turn, type: 'trace_query_results', traceId: 'trace-a',
+        queries: [{queryId: 'frame/detail', rowCount: 0}, {queryId: 'frame/detail', rowCount: 1}]});
+      emit({...turn, type: 'answer_delta', delta: 'Partial'});
+      expect(conversation.messages[0]!.tool).toBeUndefined();
+      emit({...turn, type: 'turn_failed', code: 'MODEL_CONNECTION_FAILED'});
+    });
+    const conversation = chat();
+    conversation.traceId = 'trace-a';
+    conversation.draft = 'Were there any slow frames?';
+    await conversation.send();
+    const node = document.createElement('div');
+    m.render(node, m(ChatPanel, {conversation}));
+    expect(node.querySelector('details')?.open).toBe(false);
+    expect(node.querySelector('article')?.textContent).toContain('incomplete');
+    expect(node.querySelector('.pf-perfetto-chat__answer')?.textContent?.trim()).toBe('Partial');
+    expect(Array.from(node.querySelectorAll('details li'), li => li.textContent)).toEqual([
+      'frame/detail · No matching rows', 'frame/detail · 1 row returned',
+    ]);
+    conversation.reset();
+    m.render(node, m(ChatPanel, {conversation}));
+    expect(node.querySelector('details')).toBeNull();
+    m.render(node, null);
+  });
+
   it('lets the user edit a failed question without resending it or replacing a draft', () => {
     vi.spyOn(navigator, 'language', 'get').mockReturnValue('en');
     const conversation = chat();
