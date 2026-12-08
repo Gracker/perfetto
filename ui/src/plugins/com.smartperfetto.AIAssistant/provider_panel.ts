@@ -541,8 +541,8 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
               'p',
               {style: s.subtitle},
               text(
-                '模型提供商凭据在这里管理；后端认证仍位于“连接”页签。',
-                'Model provider credentials live here; backend auth stays on the Connection tab',
+                '保存后先测试连接，再激活要使用的提供商。',
+                'Save the provider, test its connection, then activate it.',
               ),
             ),
           ]),

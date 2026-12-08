@@ -113,7 +113,12 @@ function renderThreadMessage(message: StoredConversationMessage): m.Vnode {
   );
 }
 
-export class ConversationPage implements m.ClassComponent<{app: App}> {
+interface ConversationPageAttrs {
+  readonly app: App;
+  readonly onOpenProviders?: () => void;
+}
+
+export class ConversationPage implements m.ClassComponent<ConversationPageAttrs> {
   private readonly authLifecycle = new PageAuthLifecycle(
     (transition) => this.handleAuthTransition(transition),
   );
@@ -251,7 +256,7 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
       this.restoreContextKey === analysisAuthorizationKey(this.currentSelection()) ? this.store.traceId : undefined;
   }
 
-  view({attrs}: m.Vnode<{app: App}>): m.Children {
+  view({attrs}: m.Vnode<ConversationPageAttrs>): m.Children {
     const workAuthority = this.authLifecycle.capture();
     const workSourceKey = analysisAuthorizationKey(loadAnalysisContext(this.settings.backendUrl,
       workAuthority?.context ?? getSmartPerfettoRequestContext()));
@@ -277,6 +282,9 @@ export class ConversationPage implements m.ClassComponent<{app: App}> {
           )),
         ]),
         m('div.ai-conversation-page-header-actions', [
+          attrs.onOpenProviders && m('button[type=button]', {
+            onclick: attrs.onOpenProviders,
+          }, uiText('模型提供商', 'Providers')),
           m('button', {
             'data-open-zero-trace-pair': '',
             'disabled': isSmartPerfettoOidcMode(),

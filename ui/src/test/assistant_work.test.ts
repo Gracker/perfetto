@@ -3,6 +3,43 @@
 
 import {test, expect, type Page, type Route} from '@playwright/test';
 
+test('opens workspace Providers without a trace and preserves the conversation draft', async ({page}) => {
+  await page.addInitScript(() => {
+    window.__SMARTPERFETTO_CONFIG__ = {backendUrl: location.origin, oidcEnabled: false};
+    localStorage.setItem('smartperfetto-ai-settings', JSON.stringify({uiLanguage: 'en'}));
+  });
+  const providerReads: string[] = [];
+  await page.route(/\/api\/workspaces\/default-workspace\/providers(?:\/|$)/, async (route) => {
+    const request = route.request();
+    expect(request.method()).toBe('GET');
+    const path = new URL(request.url()).pathname;
+    providerReads.push(path);
+    await route.fulfill({json: {success: true, providers: [], templates: []}});
+  });
+  await page.goto('/');
+  const consent = page.locator('.pf-cookie-consent');
+  if (await consent.count()) await consent.getByRole('button', {name: 'OK', exact: true}).click();
+
+  const dialog = page.getByRole('dialog', {name: 'Providers'});
+  await page.getByRole('navigation').getByRole('button', {name: /\bProviders$/}).click();
+  await expect(dialog.getByRole('button', {name: '+ Add Provider', exact: true})).toBeEnabled();
+  await expect.poll(() => providerReads).toEqual(expect.arrayContaining([
+    '/api/workspaces/default-workspace/providers',
+    '/api/workspaces/default-workspace/providers/templates',
+  ]));
+  expect(new URL(page.url()).hash).not.toContain('/viewer');
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+
+  await page.getByRole('button', {name: 'AI Assistant', exact: true}).click();
+  const draft = page.locator('.ai-conversation-page-composer textarea');
+  await draft.fill('Keep this unsent question.');
+  await page.getByRole('button', {name: 'Providers', exact: true}).click();
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', {name: 'Close Modal'}).click();
+  await expect(draft).toHaveValue('Keep this unsent question.');
+});
+
 /** Browser interaction fixtures; backend authorization is tested by HTTP suites. */
 async function openActiveConversation(page: Page, language: 'zh-CN' | 'en', active = true) {
   const viewport = page.viewportSize();

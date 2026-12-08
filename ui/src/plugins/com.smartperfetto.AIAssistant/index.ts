@@ -23,6 +23,7 @@ import type {App} from '../../public/app';
 import type {PerfettoPlugin} from '../../public/plugin';
 import type {Trace} from '../../public/trace';
 import {Intent} from '../../widgets/common';
+import {showModal} from '../../widgets/modal';
 import {
   emitClearChatCommand,
   emitOpenSettingsCommand,
@@ -52,6 +53,7 @@ import {sessionManager} from './session_manager';
 import {setUiLanguagePreference, uiText} from './ui_language';
 import {ConversationPage} from './conversation_page';
 import {PageAuthGate} from './page_auth_lifecycle';
+import {ProviderPanel} from './provider_panel';
 import {resolveAssistantOpenTarget} from './assistant_navigation';
 import {AnalysisBackendConnectionOwner} from './analysis_backend_connection_owner';
 import {
@@ -103,10 +105,37 @@ export default class implements PerfettoPlugin {
 
   static onActivate(app: App): void {
     if (!getAIAssistantSurfacePolicy().registerCommands) return;
+    const settingsCommandId = `${this.id}.Settings`;
+    const openSettings = () => {
+      if (app.trace) {
+        emitOpenSettingsCommand();
+        return;
+      }
+      const {backendUrl, backendApiKey} = sessionManager.loadSettings();
+      void showModal({
+        title: uiText('模型提供商', 'Providers'),
+        className: 'ai-providers-dialog',
+        content: () => m(PageAuthGate, {
+          backendUrl,
+          content: [
+            app.trace && m('p', {role: 'status'}, uiText(
+              '已打开 Trace。请关闭此窗口，在时间线的 AI Assistant 设置中管理提供商。',
+              'A trace is open. Close this window and manage providers in the timeline’s AI Assistant settings.',
+            )),
+            m('div', {hidden: Boolean(app.trace), inert: Boolean(app.trace)},
+              m(ProviderPanel, {backendUrl, apiKey: backendApiKey || undefined}),
+            ),
+          ],
+        }),
+      });
+    };
     app.pages.registerPage({
       route: '/assistant',
       render: () => m(PageAuthGate, {
-        content: m(ConversationPage, {app}),
+        content: m(ConversationPage, {
+          app,
+          onOpenProviders: app.trace ? undefined : openSettings,
+        }),
       }),
     });
     app.commands.registerCommand({
@@ -147,11 +176,16 @@ export default class implements PerfettoPlugin {
     });
 
     app.commands.registerCommand({
-      id: 'com.smartperfetto.AIAssistant.Settings',
+      id: settingsCommandId,
       name: 'AI Assistant Settings',
-      callback: () => {
-        emitOpenSettingsCommand();
-      },
+      callback: openSettings,
+    });
+    app.sidebar.addMenuItem({
+      section: 'settings',
+      text: () => uiText('模型提供商', 'Providers'),
+      icon: 'tune',
+      commandId: settingsCommandId,
+      hidden: () => Boolean(app.trace),
     });
 
     // Toggle sidebar mode — switches between sidebar and tab.

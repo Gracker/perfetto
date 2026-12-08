@@ -1,3 +1,8 @@
+Unreleased:
+  UI:
+    * Open SmartPerfetto's model provider settings from the home page without
+      loading a trace.
+
 v59.1 - 2026-10-23:
   Misc:
     * Fixed the Linux and Android release builds, which failed on the
