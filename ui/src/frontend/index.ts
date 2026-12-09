@@ -536,7 +536,7 @@ function onCssLoaded(app: AppImpl) {
       for (const {id, defaultHotkey} of commands.getCommands()) {
         if (defaultHotkey) {
           hotkeys.push({
-            callback: () => commands.runCommand(id),
+            callback: () => commands.runCommandFromUser(id),
             hotkey: defaultHotkey,
           });
         }
