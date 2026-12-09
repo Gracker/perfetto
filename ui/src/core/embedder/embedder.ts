@@ -48,6 +48,9 @@ export interface BrandingBadge {
  * vs a third-party embedding).
  */
 export interface Embedder {
+  // Only the upstream hosted UI is operated by Google.
+  readonly googleHosted?: boolean;
+
   // Returns the Google Analytics measurement ID, or undefined if analytics
   // should not be enabled for this embedder.
   readonly analyticsId: string | undefined;

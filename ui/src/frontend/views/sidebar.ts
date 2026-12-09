@@ -61,7 +61,7 @@ export class Sidebar implements m.ClassComponent<SidebarAttrs> {
       this.renderSidebarHeader(app),
       this.renderSidebarContent(app),
       this.renderSidebarFooter(app),
-      this.renderSidebarLegal(),
+      app.embedder.googleHosted && this.renderSidebarLegal(),
     );
   }
 

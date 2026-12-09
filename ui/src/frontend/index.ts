@@ -374,9 +374,8 @@ function main() {
       Note: even if this option is enabled, information about the *contents* of
       traces is *not* logged.
 
-      Note: this setting only has an effect on the ui.perfetto.dev and localhost
-      origins: all other origins do not log telemetry even if this option is
-      enabled.
+      This setting only applies to the Google-hosted Perfetto UI. Local and
+      self-hosted SmartPerfetto installations do not send this telemetry.
     `,
     schema: z.boolean(),
     defaultValue: true,

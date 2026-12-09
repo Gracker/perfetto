@@ -3,6 +3,47 @@
 
 import {test, expect, type Page, type Route} from '@playwright/test';
 
+for (const profile of ['fresh', 'returning'] as const) {
+  test(`self-hosted UI keeps Google services disabled for a ${profile} profile`, async ({page, baseURL}, testInfo) => {
+    if (profile === 'returning') {
+      await page.addInitScript(() => {
+        localStorage.setItem('isInternalUser', '1');
+        localStorage.setItem('perfettoSettings', JSON.stringify({
+          analyticsEnable: true,
+          'dev.perfetto.ExtensionServers': ['embedder_managed', 'user_added'].map((origin) => ({
+            type: 'https', url: location.origin + '/ext/' + origin, origin,
+            enabled: true, enabledModules: [], auth: {type: 'none'},
+          })),
+        }));
+      });
+    }
+    const reads: string[] = [];
+    await page.route('**/ext/*/manifest', async (route) => {
+      reads.push(new URL(route.request().url()).pathname);
+      await route.fulfill({json: {name: 'Test', namespace: 'test', features: [], modules: []}});
+    });
+    const localOrigin = new URL(baseURL!).origin;
+    const externalOrigins = new Set<string>();
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (/^https?:$/.test(url.protocol) && url.origin !== localOrigin) {
+        externalOrigins.add(url.origin);
+      }
+    });
+    const googleServices = /https:\/\/[^/]*(?:googletagmanager\.com|google-analytics\.com|googleplex\.com)\//;
+    await page.route(googleServices, (route) => route.abort());
+    await page.goto('/');
+    await expect(page.getByRole('button', {name: 'AI Assistant', exact: true})).toBeVisible();
+    await page.waitForLoadState('networkidle');
+    expect(reads).toEqual(profile === 'returning' ? ['/ext/user_added/manifest'] : []);
+    await expect(page.locator('.pf-sidebar__legal')).toHaveCount(0);
+    await testInfo.attach('external-http-origins', {
+      body: JSON.stringify([...externalOrigins].sort()), contentType: 'application/json',
+    });
+    expect([...externalOrigins].filter((origin) => googleServices.test(origin + '/'))).toEqual([]);
+  });
+}
+
 test('opens workspace Providers without a trace and preserves the conversation draft', async ({page}) => {
   await page.addInitScript(() => {
     window.__SMARTPERFETTO_CONFIG__ = {backendUrl: location.origin, oidcEnabled: false};

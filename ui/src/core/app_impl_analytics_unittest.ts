@@ -1,3 +1,4 @@
+// @vitest-environment-options {"url":"https://ui.perfetto.dev/"}
 // Copyright (C) 2026 The Android Open Source Project
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -34,7 +35,7 @@ describe('AppImpl', () => {
   describe('setIsInternalUser', () => {
     test('should send perfetto_is_internal_user to GA', async () => {
       const app = initializeAppImplForTesting();
-      // The test origin (localhost) picks an embedder with a GA ID, so this
+      // The Google-hosted test origin picks an embedder with a GA ID, so this
       // is the real analytics class rather than the no-op one.
       expect(app.analytics.isEnabled()).toBe(true);
 

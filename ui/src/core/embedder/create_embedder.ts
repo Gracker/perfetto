@@ -16,18 +16,10 @@ import type {Embedder} from './embedder';
 import {DefaultEmbedder} from './default_embedder';
 import {PerfettoUiEmbedder} from './perfetto_ui_embedder';
 
-/**
- * Returns the appropriate Embedder based on the current origin.
- * Uses PerfettoUiEmbedder when running on ui.perfetto.dev or localhost,
- * and DefaultEmbedder otherwise.
- */
-export function createEmbedder(): Embedder {
-  const origin = self.location?.origin ?? '';
-  if (
-    origin.endsWith('.perfetto.dev') ||
-    origin.startsWith('http://localhost:') ||
-    origin.startsWith('http://127.0.0.1:')
-  ) {
+// Loopback is also the normal origin of an installed SmartPerfetto. Only the
+// upstream HTTPS domain should use Google's hosted services and legal footer.
+export function createEmbedder(origin = self.location?.origin ?? ''): Embedder {
+  if (origin.startsWith('https://') && origin.endsWith('.perfetto.dev')) {
     return new PerfettoUiEmbedder();
   }
   return new DefaultEmbedder();

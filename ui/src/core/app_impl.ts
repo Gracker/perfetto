@@ -218,7 +218,8 @@ export class AppImpl implements App {
     // the previous visit.
     if (this._policy === undefined) {
       this._policy = derivePolicy(
-        localStorage.getItem(IS_INTERNAL_USER_KEY) === '1',
+        this.embedder.googleHosted === true &&
+          localStorage.getItem(IS_INTERNAL_USER_KEY) === '1',
       );
     }
     return this._policy;
@@ -227,6 +228,7 @@ export class AppImpl implements App {
   // Must be called before analytics.initialize(), so that analytics can wait
   // for the answer before it starts sending.
   setIsInternalUser(promise: Promise<boolean>) {
+    if (!this.embedder.googleHosted) return;
     this.analytics.setIsInternalUser(promise);
     promise.then((value) => {
       this._policy = derivePolicy(value);

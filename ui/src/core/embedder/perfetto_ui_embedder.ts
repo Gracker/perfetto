@@ -15,8 +15,9 @@
 import type {Embedder} from './embedder';
 import {defaultPlugins} from './default_plugins';
 
-/** Embedder implementation for ui.perfetto.dev and localhost development. */
+/** Embedder implementation for the Google-hosted Perfetto UI. */
 export class PerfettoUiEmbedder implements Embedder {
+  readonly googleHosted = true;
   readonly analyticsId = 'G-BD89KT2P3C';
   readonly extensionServer = {
     url: 'https://perfetto-gae-internal.googleplex.com/extension_server_assets',

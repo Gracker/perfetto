@@ -76,7 +76,11 @@ export default class ExtensionServersPlugin implements PerfettoPlugin {
     maybeAddExtServerFromUrl(setting, args).then(async () => {
       const nonEmbedderServers = setting
         .get()
-        .filter((s) => !embedder || !sameServerLocation(s, embedder.location));
+        .filter(
+          (s) =>
+            s.origin !== 'embedder_managed' &&
+            (!embedder || !sameServerLocation(s, embedder.location)),
+        );
       const [embedderResults, serverResults] = await Promise.all([
         maybeAddEmbedderExtServer(ctx, setting, embedder),
         initializeServers(ctx, nonEmbedderServers),
