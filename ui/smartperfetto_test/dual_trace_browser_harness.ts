@@ -225,7 +225,9 @@ export async function readFrameProbes(
 }
 
 export function aiStatusLocator(page: Page): Locator {
-  return page.getByText(/^(?:AI Ready|AI: .+)$/).last();
+  return page.locator(
+    '.pf-statusbar [data-owner="com.smartperfetto.AIAssistant"] button .pf-button__label',
+  );
 }
 
 export async function acceptCookieConsent(page: Page): Promise<void> {
