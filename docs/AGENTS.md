@@ -22,7 +22,7 @@ ensure the commit is reachable from `fork/main`, following the parent Git
 rules. UI source/generated-output changes also require the parent's committed
 frontend refresh and verification; documentation-only changes do not.
 Upstream contributions use the separate
-[contributing workflow](contributing/getting-started.md).
+[contributing workflow](contributing/getting-started.md), including its external contributor policy.
 
 ## Native Build and Verification
 

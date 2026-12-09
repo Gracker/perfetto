@@ -53,6 +53,7 @@ import {raf} from './raf_scheduler';
 import {TraceImpl} from './trace_impl';
 import type {TraceSource} from './trace_source';
 import {Router} from '../core/router';
+import {createTraceLoadId, type TraceLoadId} from './analytics/analytics_impl';
 import type {TraceInfoImpl} from './trace_info_impl';
 import {base64Decode} from '../base/string_utils';
 import {
@@ -185,9 +186,17 @@ export async function loadTrace(
   traceSource: TraceSource,
 ): Promise<TraceImpl> {
   updateStatus(app, 'Opening trace');
+  const loadStartMs = performance.now();
+  const traceLoadId = createTraceLoadId();
   const engineId = `${++lastEngineId}`;
   const engine = await createEngine(app, engineId, traceSource);
-  return await loadTraceIntoEngine(app, traceSource, engine);
+  return await loadTraceIntoEngine(
+    app,
+    traceSource,
+    engine,
+    traceLoadId,
+    loadStartMs,
+  );
 }
 
 async function createEngine(
@@ -365,6 +374,8 @@ async function loadTraceIntoEngine(
   app: AppImpl,
   traceSource: TraceSource,
   engine: EngineBase,
+  traceLoadId: TraceLoadId,
+  loadStartMs: number,
 ): Promise<TraceImpl> {
   let traceStream: TraceStream | undefined;
   const serializedAppState = traceSource.serializedAppState;
@@ -389,11 +400,13 @@ async function loadTraceIntoEngine(
   // a trace (because it was passed as a cmdline argument to
   // trace_processor_shell). In this case we don't want the UI to load any
   // file/stream and we just want to jump to the loading phase.
+  let streamBytesRead: number | undefined;
   if (traceStream !== undefined) {
     const tStart = performance.now();
     for (;;) {
       const res = await traceStream.readChunk();
       await engine.parse(res.data);
+      streamBytesRead = res.bytesRead;
       const elapsed = (performance.now() - tStart) / 1000;
       let status = 'Loading trace ';
       if (res.bytesTotal > 0) {
@@ -427,7 +440,13 @@ async function loadTraceIntoEngine(
     await engine.registerSqlPackages(p);
   }
 
-  const traceDetails = await getTraceInfo(engine, app, traceSource);
+  const traceDetails = await getTraceInfo(
+    engine,
+    app,
+    traceSource,
+    traceLoadId,
+    streamBytesRead,
+  );
   if (!isSmartPerfettoDualTracePane(app)) captureTraceAssetSource(traceDetails, traceSource);
   const trace = new TraceImpl(app, engine, traceDetails);
   app.setActiveTrace(trace);
@@ -465,6 +484,23 @@ async function loadTraceIntoEngine(
   await app.plugins.onTraceLoad(trace, (id) => {
     updateStatus(app, `Running plugin: ${id}`);
   });
+
+  // The trace counts as loaded once every plugin has loaded. Measured before
+  // the work below, so it covers the same span as before.
+  const loadMs = performance.now() - loadStartMs;
+  const pluginsWithTracks = new Set(
+    trace.tracks
+      .getAllTracks()
+      .map((track) => track.pluginId)
+      .filter((pluginId) => pluginId !== undefined),
+  );
+  // Analytics sends trace_loaded and the plugin_loaded events from this.
+  app.analytics.traceLoaded(
+    traceDetails,
+    loadMs,
+    app.plugins.getLoadTimesMs(),
+    pluginsWithTracks,
+  );
 
   // Plugins may call trace.initialPage.suggest(...) during onTraceLoad to
   // request that the app navigate somewhere other than /viewer.
@@ -741,6 +777,8 @@ async function getTraceInfo(
   engine: Engine,
   app: AppImpl,
   traceSource: TraceSource,
+  traceLoadId: TraceLoadId,
+  streamBytesRead?: number,
 ): Promise<TraceInfoImpl> {
   const traceTime = await getTraceTimeBounds(engine);
 
@@ -811,6 +849,7 @@ async function getTraceInfo(
     case 'URL':
       traceUrl = traceSource.url;
       traceTitle = traceUrl.split('/').pop()!;
+      fileSizeBytes = streamBytesRead;
       break;
     case 'ARRAY_BUFFER':
       traceTitle = traceSource.title;
@@ -819,6 +858,7 @@ async function getTraceInfo(
       break;
     case 'STREAM':
       traceTitle = traceSource.title ?? '';
+      fileSizeBytes = streamBytesRead;
       break;
     case 'HTTP_RPC':
       traceTitle = `RPC @ ${HttpRpcEngine.hostAndPort}`;
@@ -875,7 +915,9 @@ async function getTraceInfo(
     traceSource.type === 'FILE' ||
     traceSource.type === 'URL' ||
     traceSource.type === 'MULTIPLE_FILES' ||
-    (traceSource.type === 'ARRAY_BUFFER' && traceSource.downloadable !== false);
+    (traceSource.type === 'ARRAY_BUFFER' &&
+      traceSource.downloadable !== false) ||
+    (traceSource.type === 'STREAM' && traceSource.getTraceFile !== undefined);
 
   return {
     ...traceTime,
@@ -886,6 +928,7 @@ async function getTraceInfo(
     unixOffset,
     importErrors: await getTraceErrors(engine),
     source: traceSource,
+    traceLoadId,
     traceTypes,
     hasFtrace,
     uuid,

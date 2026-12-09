@@ -84,6 +84,14 @@ namespace perfetto::trace_processor::stats {
       "trace-start dump (DUMP_REASON_START). Counted at most once per pid "    \
       "per importer; see trace_import_logs for the source, pid, process_name " \
       "and start_seq_id."),                                                    \
+  F(android_process_state_invalid_start_ts,                                    \
+                                          kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "system_server reported an invalid Android process-state or freezer "    \
+      "start time (negative CLOCK_BOOTTIME or later than the event or "        \
+      "snapshot reporting it), so it was ignored. Only the earliest state "    \
+      "change or died event per process reads prev_proc_state_start_ns. See "  \
+      "trace_import_logs for the reason, source, field, pid, upid, event_ts, " \
+      "start_ns and (for after_event) start_ts."),                           \
   F(deobfuscate_location_parse_error,     kSingle,  kError,    kAnalysis, Scope::kGlobal,          ""), \
   F(energy_breakdown_missing_values,      kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(energy_descriptor_invalid,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -154,6 +162,14 @@ namespace perfetto::trace_processor::stats {
   F(fuchsia_invalid_event_arg_name,       kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(fuchsia_unknown_event_arg,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
   F(fuchsia_invalid_string_ref,           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
+  F(fuchsia_kernel_object_mixed_timestamps, kSingle, kInfo,    kAnalysis, Scope::kMachineAndTrace,      \
+       "The trace has both timestamped and untimestamped Fuchsia "             \
+       "KernelObject records. Unless TraceProcessor::Flush() is called "       \
+       "mid-stream, names from timestamped records are applied after names "   \
+       "from untimestamped records."),                                         \
+  F(fuchsia_kernel_object_type_skipped,   kIndexed, kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+       "Fuchsia KernelObject records skipped because only process and "        \
+       "thread kernel objects are imported. Indexed by object type."),         \
   F(generic_task_state_invalid_order,     kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
        "Invalid order of generic task state events. Should never happen."),    \
   F(gpu_counters_invalid_spec,            kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -288,6 +304,13 @@ namespace perfetto::trace_processor::stats {
   F(stackprofile_parser_error,            kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(smaps_parser_errors,                  kSingle,  kError,    kTrace, Scope::kMachineAndTrace,         \
       "Count of malformed PackedSmaps packets. Data in smaps tables unreliable."),                      \
+  F(smaps_dropped_postfork,               kSingle,  kNotice,   kAnalysis, Scope::kMachineAndTrace,      \
+      "Packed SmapsPacket dropped because it was recorded after forking in "   \
+      "the ART heap dump plugin (RECORDING_TYPE_ART_HPROF_POSTFORK, or "       \
+      "UNKNOWN from producers that predate the recording_type field). "        \
+      "Copy-on-write sharing with the forked child distorts the "              \
+      "private/shared and pss values. See trace_import_logs for pid and "      \
+      "recording_type."),                                                      \
   F(systemd_journal_num_failed,           kSingle,  kError,    kTrace, Scope::kMachineAndTrace,    ""), \
   F(systemd_journal_num_total,            kSingle,  kInfo,     kTrace, Scope::kMachineAndTrace,    ""), \
   F(systrace_parse_failure,               kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace, ""), \
@@ -357,8 +380,7 @@ namespace perfetto::trace_processor::stats {
   F(traced_buf_compactions,               kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
     "Number of compactions of a TraceBufferV2, or of TraceBufferV3's "         \
     "staging buffer. A compaction moves unread chunks to the start of the "    \
-    "buffer, so the space freed by reads can take new writes. TraceBufferV2 "  \
-    "compacts only with experimental_trace_buffer_v2_compaction. Includes "    \
+    "buffer, so the space freed by reads can take new writes. Includes "       \
     "compactions that moved no chunks, but not skipped ones or calls on "      \
     "read-only buffers."),                                                     \
   F(traced_buf_compactions_skipped,       kIndexed, kInfo,     kTrace, Scope::kMachineAndTrace,         \
@@ -844,6 +866,10 @@ namespace perfetto::trace_processor::stats {
   F(winscope_protolog_param_mismatch,                                          \
                                           kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
       "Message had mismatching parameters!"),                                  \
+  F(winscope_protolog_viewer_config_duplicates,                                \
+                                          kSingle,  kInfo,     kAnalysis, Scope::kMachineAndTrace,      \
+      "ProtoLogViewerConfig packets containing duplicate MessageData or "      \
+      "Group entries. See trace_import_logs for duplicate payload bytes."),    \
   F(winscope_viewcapture_parse_errors,                                         \
                                           kSingle,  kError,    kAnalysis, Scope::kMachineAndTrace,      \
       "ViewCapture packet has unknown fields, which results in some "          \
@@ -1249,6 +1275,9 @@ namespace perfetto::trace_processor::stats {
       "A ProtoVM instance aborted the execution while applying the patch. "    \
       "This might be due to inconsistencies between VM program logic and "     \
       "actual patch format."),                                                 \
+  F(protovm_creation_error, kSingle,  kError, kAnalysis, Scope::kMachineAndTrace,                       \
+    "Failed to create a ProtoVM instance. This might be due to an invalid or " \
+    "malformed VM program."),                                                  \
   F(protovm_registration_error, kSingle,  kError, kAnalysis, Scope::kMachineAndTrace,                   \
     "Failed to find the sequence IDs corresponding to a ProtoVM's producer "   \
     "ID. Such mapping should be provided by the TraceProvenance packet."),     \
