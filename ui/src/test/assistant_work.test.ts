@@ -81,6 +81,67 @@ test('opens workspace Providers without a trace and preserves the conversation d
   await expect(draft).toHaveValue('Keep this unsent question.');
 });
 
+test('trace chat history survives New Chat and reopening offline', async ({page}, testInfo) => {
+  await page.addInitScript(() => {
+    window.__SMARTPERFETTO_CONFIG__ = {backendUrl: location.origin, oidcEnabled: false};
+    localStorage.setItem('smartperfetto-ai-settings', JSON.stringify({uiLanguage: 'zh-CN'}));
+    localStorage.setItem('dismissedPanningHint', 'true');
+  });
+  const question = '如何分析启动耗时？';
+  const answer = '先确认启动起点和首帧时间。';
+  let offline = false;
+  await page.route('**/api/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (!offline && path.endsWith('/conversation') && request.method() === 'POST') {
+      expect(request.postDataJSON().query).toBe(question);
+      await route.fulfill({status: 202, json: {
+        sessionId: 'history-chat', runId: 'turn', isNewSession: true, traceContextAttached: false,
+      }});
+    } else if (!offline && path.endsWith('/history-chat/stream')) {
+      const outcome = {kind: 'answered', message: answer};
+      await route.fulfill({contentType: 'text/event-stream',
+        body: `event: run_completed\ndata: ${JSON.stringify({outcome})}\n\n`});
+    } else {
+      await route.fulfill({status: 503, json: {error: 'Offline'}});
+    }
+  });
+  async function openRecording() {
+    await page.goto('/');
+    const consent = page.locator('.pf-cookie-consent');
+    if (await consent.count()) await consent.getByRole('button', {name: 'OK', exact: true}).click();
+    await page.locator('input.trace_file').setInputFiles({
+      name: 'history.json',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({traceEvents: [
+        {name: 'startup', ph: 'X', pid: 1, tid: 1, ts: 1, dur: 1000},
+      ]})),
+    });
+    await expect(page).toHaveURL(/#!\/viewer/);
+    await page.getByRole('button', {name: 'AI Assistant', exact: true}).click();
+  }
+  await openRecording();
+  const panel = page.locator('.ai-panel');
+  const input = panel.locator('#ai-input');
+  await input.fill(question);
+  await input.press('Enter');
+  await expect(panel.locator('.ai-messages')).toContainText(answer);
+  await panel.getByTitle('新对话', {exact: true}).click();
+  await expect(panel.locator('.ai-messages')).not.toContainText(answer);
+  offline = true;
+  await page.goto('about:blank');
+  await openRecording();
+  await panel.getByTitle('历史对话', {exact: true}).click();
+  const previous = panel.locator('.ai-session-sidebar-item').filter({hasText: question});
+  await expect(previous).toBeVisible();
+  await panel.screenshot({path: testInfo.outputPath('trace-history.png')});
+  await previous.click();
+  await expect(panel.locator('.ai-session-sidebar')).toBeHidden();
+  await expect(panel.locator('.ai-messages')).toContainText(question);
+  await expect(panel.locator('.ai-messages')).toContainText(answer);
+  await panel.screenshot({path: testInfo.outputPath('restored-chat.png'), animations: 'disabled'});
+});
+
 /** Browser interaction fixtures; backend authorization is tested by HTTP suites. */
 async function openActiveConversation(page: Page, language: 'zh-CN' | 'en', active = true) {
   const viewport = page.viewportSize();

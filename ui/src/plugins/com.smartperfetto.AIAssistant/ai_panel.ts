@@ -2184,13 +2184,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
           recent.sessionId,
         );
       }
-      // Preserve backendTraceId from upload state — loadSession may clear it
-      const savedBackendTraceId = this.state.backendTraceId;
       this.loadSession(recent.sessionId, {preserveLiveTracePair: true});
-      if (savedBackendTraceId && !this.state.backendTraceId) {
-        this.state.backendTraceId = savedBackendTraceId;
-        this.saveCurrentSession();
-      }
       if (this.state.backendTraceId) {
         // Scene navigation bar now populates only after explicit /scene command.
         // detectScenesQuick() quality is too low for navigation (0ms entries, inaccurate types).
@@ -2520,6 +2514,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     this.addMessage({
       id: this.generateId(),
       role: 'assistant',
+      flowTag: 'welcome',
       content,
       timestamp: Date.now(),
       transient: isSmartPerfettoOidcMode(),
@@ -2581,6 +2576,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     this.addMessage({
       id: this.generateId(),
       role: 'assistant',
+      flowTag: 'welcome',
       content: uiText(
         `⚠️ **AI 后端未连接**\n\n无法连接到 AI 分析后端 (${this.state.settings.backendUrl})。\n\n**可能的原因：**\n- 后端服务未启动\n- 网络连接问题${errorSection}\n\n请确保后端服务正在运行，然后使用“重试连接”。Trace 已加载到 WASM 引擎，但 AI 分析功能暂不可用。`,
         `⚠️ **AI backend unavailable**\n\nCould not connect to the AI analysis backend (${this.state.settings.backendUrl}).\n\n**Possible causes:**\n- The backend service is not running\n- A network connection failed${errorSection}\n\nConfirm that the backend is running, then use Retry connection. The trace remains available in the WASM engine, but AI analysis is temporarily unavailable.`,
@@ -2654,6 +2650,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     this.addMessage({
       id: this.generateId(),
       role: 'assistant',
+      flowTag: 'welcome',
       content: uiText(
         '⏳ **正在连接 AI 后端…**\n\nTrace 已加载到 WASM 引擎，AI 分析后端正在后台准备中。',
         '⏳ **Connecting to the AI backend…**\n\nThe trace is loaded in the WASM engine while the AI backend prepares in the background.',
@@ -2853,7 +2850,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       });
     // Subscribe to assistant command bus.
     this.unsubscribeClearChat = subscribeClearChat(() => {
-      void this.clearChat();
+      this.startFreshChat('clear');
     });
     this.unsubscribeOpenSettings = subscribeOpenSettings(() => {
       this.openSettings();
@@ -2953,10 +2950,10 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       clearTimeout(this.state.streamingFlow.conversationFlushTimer);
       this.state.streamingFlow.conversationFlushTimer = undefined;
     }
-    // Clear pending debounced session save timer. The saver (for mode
-    // switches) already does this, but onremove from trace unload needs
-    // the same treatment to avoid stale callbacks.
-    if (this.saveSessionTimer) {
+    // Persist the final turn before disposal, unless the old identity is gone.
+    if (!authorityInvalidated) {
+      this.flushSessionSave();
+    } else if (this.saveSessionTimer) {
       clearTimeout(this.saveSessionTimer);
       this.saveSessionTimer = null;
     }
@@ -2986,8 +2983,6 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       this.unsubscribeBackendUpload();
       this.unsubscribeBackendUpload = undefined;
     }
-    // Never project old identity state into the newly active workspace.
-    if (!authorityInvalidated) this.flushSessionSave();
     if (this.beforeUnloadHandler) {
       window.removeEventListener('beforeunload', this.beforeUnloadHandler);
       this.beforeUnloadHandler = null;
@@ -3076,7 +3071,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
           icon: 'add_comment',
           title: uiText('新对话', 'New chat'),
           disabled: this.isAnalysisIdentityLocked(),
-          onclick: () => this.clearChat(),
+          onclick: () => this.startFreshChat('new'),
         }),
         this.renderHeaderIconButton({
           icon: 'forum',
@@ -3623,12 +3618,6 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     // Names for the context chip and the labels questions record.
     this.ensureAnalysisContextCodebaseLabels();
 
-    // 获取当前 trace 的所有 sessions（只在 RPC 模式下有意义）
-    const sessions = isInRpcMode ? this.getCurrentTraceSessions() : [];
-    const currentIndex = sessions.findIndex(
-      (s) => s.sessionId === this.state.currentSessionId,
-    );
-
     return m(
       'div.ai-panel',
       {
@@ -3867,11 +3856,11 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
           'div.ai-content-wrapper',
           {
             class:
-              isInRpcMode &&
-              (this.state.showTracePicker ||
-                this.state.showResultPicker ||
-                this.state.showSessionSidebar ||
-                this.state.showStorySidebar)
+              this.state.showSessionSidebar ||
+              (isInRpcMode &&
+                (this.state.showTracePicker ||
+                  this.state.showResultPicker ||
+                  this.state.showStorySidebar))
                 ? 'with-sidebar'
                 : '',
           },
@@ -5124,9 +5113,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                 : null,
             ]), // End of ai-main-content
 
-            // Right: Session History Sidebar (visible on demand in RPC mode)
-            isInRpcMode && this.state.showSessionSidebar
-              ? this.renderSessionSidebar(sessions, currentIndex)
+            // Local history stays readable while the analysis backend is offline.
+            this.state.showSessionSidebar
+              ? this.renderSessionSidebar(this.getCurrentTraceSessions())
               : null,
             isInRpcMode && this.state.showStorySidebar
               ? this.renderStorySidebar()
@@ -7393,12 +7382,16 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     backendUrl = this.state.settings.backendUrl,
   ): boolean {
     const sessionId = this.state.agentSessionId;
-    this.cancelSSEConnection();
+    this.detachAgentSession();
     this.deleteBackendSessionBestEffort(sessionId, backendUrl);
+    return !!sessionId;
+  }
+
+  private detachAgentSession(): void {
+    this.cancelSSEConnection();
     this.state.agentSessionId = null;
     this.state.sseLastEventId = null;
     this.clearAgentObservability();
-    return !!sessionId;
   }
 
   private isSseStatusMessage(message: Message | undefined): boolean {
@@ -7453,6 +7446,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     this.addMessage({
       id: this.generateId(),
       role: 'assistant',
+      flowTag: 'welcome',
       content: this.getWelcomeMessage(),
       timestamp: Date.now(),
     });
@@ -7603,12 +7597,14 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
   /**
    * Immediately flush any pending debounced session save.
    */
-  private flushSessionSave(): void {
+  private flushSessionSave(force = false): void {
     if (this.saveSessionTimer) {
       clearTimeout(this.saveSessionTimer);
       this.saveSessionTimer = null;
-      this.saveCurrentSession();
+    } else if (!force) {
+      return;
     }
+    this.saveCurrentSession();
   }
 
   /**
@@ -7616,13 +7612,17 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
    */
   loadSession(
     sessionId: string,
-    options: {preserveLiveTracePair?: boolean} = {},
+    options: {preserveLiveTracePair?: boolean; fromHistory?: boolean} = {},
   ): boolean {
     if (this.isAnalysisIdentityLocked()) return false;
     const session = sessionManager.loadSession(sessionId);
     if (!session) return false;
 
-    this.cancelSSEConnection();
+    if (options.fromHistory) {
+      if (session.traceFingerprint !== this.state.currentTraceFingerprint) return false;
+      this.flushSessionSave();
+    }
+    this.detachAgentSession();
     clearPendingComposerDraft();
 
     this.state.currentSessionId = session.sessionId;
@@ -7639,16 +7639,16 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       : 0;
     this.state.latestAnalysisSnapshot = session.latestAnalysisSnapshot || null;
 
-    // Only restore backendTraceId if we're currently in RPC mode
-    // If not in RPC mode, the old backendTraceId is stale and invalid
+    // A live upload or page lease owns the trace, including in the WASM viewer.
     const engineInRpcMode = this.engine?.mode === 'HTTP_RPC';
-    if (engineInRpcMode && session.backendTraceId) {
+    if (
+      !options.fromHistory &&
+      !this.state.backendTraceId &&
+      engineInRpcMode &&
+      session.backendTraceId
+    ) {
       this.state.backendTraceId = session.backendTraceId;
-      // 验证 backend trace 是否仍然有效
-      this.verifyBackendTrace();
-    } else {
-      // Not in RPC mode or no backendTraceId - clear it
-      this.state.backendTraceId = null;
+      void this.verifyBackendTrace();
     }
 
     // If the session's backendTraceId differs from current, agentSessionId belongs to a
@@ -7657,7 +7657,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       session.backendTraceId &&
       this.state.backendTraceId !== session.backendTraceId
     ) {
-      this.retireBackendAgentSession();
+      this.detachAgentSession();
     }
 
     const tracePairRestored = this.restoreTracePairStateFromSession(
@@ -7665,15 +7665,24 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       options.preserveLiveTracePair === true,
     );
     if (session.type === 'comparison' && !tracePairRestored) {
-      this.retireBackendAgentSession();
+      this.detachAgentSession();
     }
 
     this.rebindAnalysisContextToSession(session.sessionId);
+    if (options.fromHistory) {
+      // A local transcript cannot authorize continuation of the outgoing chat.
+      // Automatic recovery, in contrast, must still reauthorize its locator.
+      this.clearConversationBinding();
+      // Touch lastActiveAt without replacing saved comparison or trace bindings
+      // with an offline viewer's empty state.
+      sessionManager.updateSession(session.traceFingerprint, sessionId, {});
+    }
 
     // 恢复命令历史
     this.state.commandHistory = this.state.messages
       .filter(startsConversationRound)
       .map((m) => m.content);
+    this.state.historyIndex = -1;
 
     if (DEBUG_AI_PANEL) {
       console.log('[AIPanel] Loaded session:', sessionId, {
@@ -9005,7 +9014,7 @@ Click ⚙️ to configure backend connection.`,
         await this.handleExportCommand(args[0]);
         break;
       case '/clear':
-        this.clearChat();
+        this.startFreshChat('clear');
         break;
       case '/pins':
         this.handlePinsCommand();
@@ -13810,18 +13819,19 @@ Click ⚙️ to configure backend connection.`,
   /**
    * 渲染 Session 历史侧边栏（分区显示：当前对话 + 历史对话）
    */
-  private renderSessionSidebar(
-    sessions: AISession[],
-    _currentIndex: number,
-  ): m.Children {
+  private renderSessionSidebar(sessions: AISession[]): m.Children {
     // 找到当前 Session
     const currentSession = sessions.find(
       (s) => s.sessionId === this.state.currentSessionId,
     );
 
-    // 历史 Sessions（排除当前，按最后活动时间倒序）
+    // Exclude empty placeholders, never infer a welcome from localized prose.
     const historySessions = sessions
-      .filter((s) => s.sessionId !== this.state.currentSessionId)
+      .filter((s) => s.sessionId !== this.state.currentSessionId && (
+        s.messages.some((message) => message.flowTag !== 'welcome') ||
+        s.pinnedResults?.length || s.bookmarks?.length || s.latestAnalysisSnapshot ||
+        s.summary || s.agentSessionId || s.type === 'comparison'
+      ))
       .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
 
     // 渲染单个 Session 项
@@ -13848,8 +13858,8 @@ Click ⚙️ to configure backend connection.`,
             .filter(Boolean)
             .join(' '),
           onclick: () => {
-            if (!isCurrent && !this.isAnalysisIdentityLocked()) {
-              this.loadSession(session.sessionId);
+            if (isCurrent || this.loadSession(session.sessionId, {fromHistory: true})) {
+              this.state.showSessionSidebar = false;
             }
           },
           title: isCurrent ? uiText('当前对话', 'Current chat') : summary,
@@ -13928,20 +13938,7 @@ Click ⚙️ to configure backend connection.`,
         'button.ai-session-sidebar-new',
         {
           disabled: this.isAnalysisIdentityLocked(),
-          onclick: () => {
-            if (this.isAnalysisIdentityLocked()) return;
-            // 保存当前 session 再创建新的
-            this.saveCurrentSession();
-            this.retireBackendAgentSession();
-            this.createNewSession();
-            this.state.messages = [];
-            if (this.state.backendTraceId || this.engine?.mode === 'HTTP_RPC') {
-              this.addRpcModeWelcomeMessage();
-            } else {
-              this.addBackendUnavailableMessage();
-            }
-            m.redraw();
-          },
+          onclick: () => this.startFreshChat('new'),
           title: uiText('新建对话', 'New chat'),
         },
         [m('i.pf-icon', 'add')],
@@ -14017,48 +14014,52 @@ Click ⚙️ to configure backend connection.`,
     }
   }
 
-  private async clearChat() {
+  private clearConversationBinding(): void {
+    this.resetConversationSession(false);
+    clearConversationStore(this.state.settings.backendUrl);
+    this.conversationMessageIds.clear();
+  }
+
+  private startFreshChat(action: 'new' | 'clear'): void {
     if (this.isAnalysisIdentityLocked()) return;
     this.setLoadingState(false);
+    this.state.showSessionSidebar = false;
+    if (action === 'new') {
+      // The welcome message schedules a save. Change the owner first so that
+      // neither it nor the next turn can overwrite the archived transcript.
+      this.flushSessionSave(true);
+      this.detachAgentSession();
+      if (this.state.currentTraceFingerprint) {
+        this.createNewSession();
+      } else {
+        this.state.currentSessionId = null;
+      }
+    } else {
+      this.retireBackendAgentSession();
+      resetAISharedState();
+      if (this.trace) clearAIFindingNotes(this.trace);
+    }
+    this.clearConversationBinding();
 
-    // Persist current conversation before wiping
-    this.flushSessionSave();
-    this.saveCurrentSession();
-    this.retireBackendAgentSession();
-    this.resetConversationSession(true);
-    clearConversationStore(this.state.settings.backendUrl);
-    this.conversationHistoryHydrated = true;
-
-    // Do not delete backend trace resources when clearing chat.
-    // Clear-chat resets conversation state only and preserves trace continuity.
-
-    // Clear frontend state
     this.state.messages = [];
     this.state.commandHistory = [];
     this.state.historyIndex = -1;
-    this.state.pinnedResults = []; // Clear pinned results
+    this.state.pinnedResults = [];
+    this.state.bookmarks = [];
+    this.state.latestAnalysisSnapshot = null;
     this.state.completionHandled = false;
     this.state.displayedSkillProgress = new Set();
     this.state.collectedErrors = [];
     this.state.collapsedTables = new Set();
     this.resetStreamingFlow();
     this.resetStreamingAnswer();
-    this.saveHistory();
-    // AI Everywhere: reset cross-component state + clear timeline notes
-    resetAISharedState();
-    if (this.trace) clearAIFindingNotes(this.trace);
 
-    // Show appropriate welcome message based on mode
     if (this.state.backendTraceId || this.engine?.mode === 'HTTP_RPC') {
       this.addRpcModeWelcomeMessage();
     } else {
-      this.addMessage({
-        id: this.generateId(),
-        role: 'assistant',
-        content: this.getWelcomeMessage(),
-        timestamp: Date.now(),
-      });
+      this.addWelcomeMessage();
     }
+    this.flushSessionSave();
     m.redraw();
   }
 
