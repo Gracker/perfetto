@@ -3932,6 +3932,147 @@ describe('AIPanel trace-pair session restore', () => {
   });
 });
 
+describe('AIPanel trace chat history', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    clearConversationRuntimeIdentities();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    clearConversationRuntimeIdentities();
+    localStorage.clear();
+  });
+
+  function openPanel() {
+    const panel = new AIPanel() as any;
+    panel.scrollToBottom = vi.fn();
+    panel.state.backendTraceId = 'live-trace';
+    panel.state.currentTraceFingerprint = 'recording';
+    panel.createNewSession();
+    return panel;
+  }
+
+  it.each(['header', 'sidebar'])('archives the chat before the %s starts a new one', (entry) => {
+    const panel = openPanel();
+    const previous = panel.state.currentSessionId;
+    const backendUrl = panel.state.settings.backendUrl;
+    saveConversationStore({backendUrl, sessionId: 'previous-chat', messages: [], updatedAt: 1});
+    panel.addMessage({id: 'q', role: 'user', content: 'Why was startup slow?', timestamp: 1});
+    panel.addMessage({id: 'a', role: 'assistant', content: 'Startup answer', timestamp: 2});
+    panel.state.bookmarks = [{id: 'mark'}];
+    panel.state.pinnedResults = [{id: 'pin'}];
+    panel.state.latestAnalysisSnapshot = {id: 'snapshot'};
+    panel.state.agentSessionId = 'previous-analysis';
+    const remove = vi.spyOn(panel, 'deleteBackendSessionBestEffort');
+    const button = entry === 'header'
+      ? findVNodeByTitle(panel.renderHeaderActions(true, true), '新对话')
+      : findVNodeByTitle(panel.renderSessionSidebar(panel.getCurrentTraceSessions()), '新建对话');
+    button.attrs.onclick();
+    vi.advanceTimersByTime(500);
+
+    expect(panel.state.currentSessionId).not.toBe(previous);
+    expect(remove).not.toHaveBeenCalled();
+    expect(panel.state.agentSessionId).toBeNull();
+    expect(panel.state.backendTraceId).toBe('live-trace');
+    expect(loadConversationStoreForUpdate(backendUrl).sessionId).toBeUndefined();
+    expect(sessionManager.loadSession(previous)).toMatchObject({
+      messages: [{id: 'q'}, {id: 'a'}],
+      agentSessionId: 'previous-analysis',
+      bookmarks: [{id: 'mark'}], pinnedResults: [{id: 'pin'}],
+      latestAnalysisSnapshot: {id: 'snapshot'},
+    });
+    expect(panel.getCurrentSession()).toMatchObject({
+      messages: [{role: 'assistant'}], bookmarks: [], pinnedResults: [],
+    });
+    expect(panel.getCurrentSession().latestAnalysisSnapshot).toBeUndefined();
+    const sidebar = panel.renderSessionSidebar(panel.getCurrentTraceSessions());
+    expect(findVNodeByTitle(sidebar, 'Why was startup slow?')).toBeDefined();
+  });
+
+  it('omits welcome-only rows while preserving older untagged history', () => {
+    const panel = openPanel();
+    const old = sessionManager.createSession('recording', 'trace');
+    sessionManager.updateSession('recording', old.sessionId, {
+      messages: [{id: 'a', role: 'assistant', content: 'Saved answer', timestamp: 1}],
+    });
+    panel.addRpcModeWelcomeMessage();
+    panel.startFreshChat('new');
+    const sidebar = panel.renderSessionSidebar(panel.getCurrentTraceSessions());
+    expect(findVNodesByClass(sidebar, 'ai-session-sidebar-item')).toHaveLength(2);
+    expect(sessionManager.loadSession(old.sessionId)?.messages[0]?.content).toBe('Saved answer');
+  });
+
+  it('saves the outgoing turn and isolates the selected chat from a late restore', async () => {
+    const panel = openPanel();
+    const currentId = panel.state.currentSessionId;
+    const history = sessionManager.createSession('recording', 'trace');
+    sessionManager.updateSession('recording', history.sessionId, {
+      messages: [{id: 'old', role: 'user', content: 'Older question', timestamp: 1}],
+    });
+    const backendUrl = panel.state.settings.backendUrl;
+    saveConversationStore({backendUrl, sessionId: 'outgoing', messages: [], updatedAt: 1});
+    const response = defer<Response>();
+    vi.spyOn(globalThis, 'fetch').mockReturnValueOnce(response);
+    const pending = panel.hydrateConversationHistory();
+    panel.addMessage({id: 'latest', role: 'user', content: 'Last question', timestamp: 2});
+    const sidebar = panel.renderSessionSidebar(panel.getCurrentTraceSessions());
+    findVNodeByTitle(sidebar, 'Older question').attrs.onclick();
+    response.resolve(new Response(JSON.stringify({success: true, sessionId: 'outgoing', status: 'idle',
+      traceContext: {kind: 'none'}, historyOmittedMessages: 0,
+      history: [{role: 'user', content: 'Not for this chat'}]})));
+    await expect(pending).rejects.toThrow('invalidated');
+    await panel.hydrateConversationHistory();
+    vi.advanceTimersByTime(500);
+
+    expect(sessionManager.loadSession(currentId)?.messages).toMatchObject([{id: 'latest'}]);
+    expect(panel.state.backendTraceId).toBe('live-trace');
+    expect(panel.state.messages).toMatchObject([{id: 'old'}]);
+    expect(loadConversationStoreForUpdate(backendUrl).sessionId).toBeUndefined();
+  });
+
+  it('persists a pending turn when the panel closes before the debounce', () => {
+    const panel = openPanel();
+    panel.addMessage({id: 'last', role: 'user', content: 'Last question', timestamp: 2});
+    panel.onremove();
+    expect(panel.getCurrentSession().messages).toMatchObject([{id: 'last'}]);
+    expect(panel.saveSessionTimer).toBeNull();
+  });
+
+  it('keeps the stored trace pair and agent intact when reading history offline', () => {
+    const panel = openPanel();
+    panel.state.backendTraceId = null;
+    const saved = sessionManager.createSession('recording', 'trace', 'saved-trace');
+    const pair = {type: 'comparison' as const, agentSessionId: 'agent', referenceBackendTraceId: 'ref'};
+    sessionManager.updateSession('recording', saved.sessionId, pair);
+    const remove = vi.spyOn(panel, 'deleteBackendSessionBestEffort');
+    expect(panel.loadSession(saved.sessionId, {fromHistory: true})).toBe(true);
+    expect(panel.state.backendTraceId).toBeNull();
+    expect(panel.state.agentSessionId).toBeNull();
+    expect(remove).not.toHaveBeenCalled();
+    expect(sessionManager.loadSession(saved.sessionId)).toMatchObject({...pair, backendTraceId: 'saved-trace'});
+  });
+
+  it('does not create a session under an unknown trace', () => {
+    const panel = new AIPanel() as any;
+    panel.scrollToBottom = vi.fn();
+    findVNodeByTitle(panel.renderHeaderActions(false, false), '新对话').attrs.onclick();
+    expect(panel.state.currentSessionId).toBeNull();
+    expect(sessionManager.loadSessionsStorage().byTrace).toEqual({});
+  });
+
+  it('keeps explicit /clear distinct from archiving a new chat', async () => {
+    const panel = openPanel();
+    panel.addMessage({id: 'q', role: 'user', content: 'Please clear', timestamp: 1});
+    await panel.handleCommand('/clear');
+    vi.advanceTimersByTime(500);
+    expect(panel.getCurrentTraceSessions()).toHaveLength(1);
+    expect(panel.getCurrentSession().messages).toMatchObject([{role: 'assistant'}]);
+  });
+});
+
 describe('AIPanel authority-aware disposal', () => {
   function installOidcSession(userId: string, workspaceId: string): void {
     window.__SMARTPERFETTO_CONFIG__ = {oidcEnabled: true};
@@ -4012,9 +4153,12 @@ describe('AIPanel conversation restoration', () => {
   }
 
   it('hydrates an authorized partial answer with its completeness notice', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(restoredSnapshot());
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(restoredSnapshot());
     const panel = panelForRestore();
+    const local = sessionManager.createSession('trace', 'trace');
+    expect(panel.loadSession(local.sessionId, {preserveLiveTracePair: true})).toBe(true);
     await panel.hydrateConversationHistory();
+    expect(String(ensureDefined(fetch.mock.calls[0])[0])).toContain('/conversation/saved-chat');
     const answer = panel.state.messages.find((message: any) => message.content.includes('authorized restored answer'));
     expect(answer).toMatchObject({privateContent: true});
     expect(answer.content).toContain('结果完整性提示');

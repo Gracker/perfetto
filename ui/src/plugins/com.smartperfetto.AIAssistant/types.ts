@@ -70,6 +70,7 @@ export interface Message {
   /** Page-scoped status that must never survive browser storage. */
   transient?: boolean;
   flowTag?:
+    | 'welcome'
     | 'streaming_flow'
     | 'answer_stream'
     | 'progress_note'
