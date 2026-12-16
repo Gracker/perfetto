@@ -2165,18 +2165,10 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     const recentSessions = sessionManager.getSessionsForTrace(newFingerprint);
     const THIRTY_MINUTES = 30 * 60 * 1000;
     const now = Date.now();
-    const restorable = recentSessions
-      .filter(
-        (s) =>
-          s.messages.length > 0 &&
-          now - (s.lastActiveAt || s.createdAt) < THIRTY_MINUTES,
-      )
-      .sort(
-        (a, b) =>
-          (b.lastActiveAt || b.createdAt) - (a.lastActiveAt || a.createdAt),
-      );
-
-    const recent = restorable[0];
+    const recent = recentSessions.find(
+      (s) => s.messages.length > 0 &&
+        now - (s.lastActiveAt || s.createdAt) < THIRTY_MINUTES,
+    );
     if (recent) {
       if (DEBUG_AI_PANEL) {
         console.log(
@@ -13826,13 +13818,13 @@ Click ⚙️ to configure backend connection.`,
     );
 
     // Exclude empty placeholders, never infer a welcome from localized prose.
-    const historySessions = sessions
-      .filter((s) => s.sessionId !== this.state.currentSessionId && (
+    const historySessions = sessions.filter(
+      (s) => s.sessionId !== this.state.currentSessionId && (
         s.messages.some((message) => message.flowTag !== 'welcome') ||
         s.pinnedResults?.length || s.bookmarks?.length || s.latestAnalysisSnapshot ||
         s.summary || s.agentSessionId || s.type === 'comparison'
-      ))
-      .sort((a, b) => b.lastActiveAt - a.lastActiveAt);
+      ),
+    );
 
     // 渲染单个 Session 项
     const renderSessionItem = (session: AISession, isCurrent: boolean) => {
