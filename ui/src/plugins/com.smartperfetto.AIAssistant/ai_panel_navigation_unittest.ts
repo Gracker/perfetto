@@ -4005,6 +4005,31 @@ describe('AIPanel trace chat history', () => {
     expect(sessionManager.loadSession(old.sessionId)?.messages[0]?.content).toBe('Saved answer');
   });
 
+  it('restores the last selected chat when saves share a millisecond', () => {
+    const panel = openPanel();
+    const first = panel.state.currentSessionId;
+    panel.addMessage({id: 'q', role: 'user', content: 'Earlier chat', timestamp: Date.now()});
+    panel.startFreshChat('new');
+    const second = panel.state.currentSessionId;
+    expect(sessionManager.loadSession(first)?.lastActiveAt).toBe(
+      sessionManager.loadSession(second)?.lastActiveAt,
+    );
+
+    function reopen() {
+      const next = new AIPanel() as any;
+      next.getTraceFingerprint = () => 'recording';
+      next.state.backendTraceId = 'live-trace';
+      next.handleTraceChange();
+      return next;
+    }
+
+    const restored = reopen();
+    expect(restored.state.currentSessionId).toBe(second);
+    const sidebar = restored.renderSessionSidebar(restored.getCurrentTraceSessions());
+    findVNodeByTitle(sidebar, 'Earlier chat').attrs.onclick();
+    expect(reopen().state.currentSessionId).toBe(first);
+  });
+
   it('saves the outgoing turn and isolates the selected chat from a late restore', async () => {
     const panel = openPanel();
     const currentId = panel.state.currentSessionId;

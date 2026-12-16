@@ -622,11 +622,15 @@ export class SessionManager {
   }
 
   /**
-   * Get all sessions for a specific trace fingerprint.
+   * Most recent first. Writes append to the trace bucket, so a stable sort
+   * in reverse write order also handles two saves in the same millisecond.
    */
   getSessionsForTrace(fingerprint: string): AISession[] {
     const storage = this.loadSessionsStorage();
-    return storage.byTrace[fingerprint] || [];
+    const sessions = storage.byTrace[fingerprint] ?? [];
+    return [...sessions].reverse().sort(
+      (a, b) => (b.lastActiveAt || b.createdAt) - (a.lastActiveAt || a.createdAt),
+    );
   }
 
   /**
@@ -698,12 +702,12 @@ export class SessionManager {
     const session = sessions[sessionIndex];
     if (!session) return false;
 
-    // Update session data
-    sessions[sessionIndex] = {
+    sessions.splice(sessionIndex, 1);
+    sessions.push({
       ...session,
       ...updates,
       lastActiveAt: Date.now(),
-    };
+    });
 
     this.saveSessionsStorage(storage);
     console.log('[SessionManager] Updated session:', sessionId);
