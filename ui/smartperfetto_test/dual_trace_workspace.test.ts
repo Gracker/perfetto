@@ -72,6 +72,8 @@ test('keeps heavy/light analysis stable through window operations and confirms s
     await expect.poll(labelFraction).toBeLessThan(0.5);
     await splitter.dblclick();
     await expect(splitter).toHaveAttribute('aria-valuenow', '50');
+    await dragSplitterToPercent(page, 58);
+    await page.locator('section[data-trace-side="current"]').hover();
     await scenario.expectFramesStable();
 
     const workspaceAssistant = page.locator('[data-trace-pair-assistant]');
