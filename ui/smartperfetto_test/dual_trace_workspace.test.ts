@@ -328,9 +328,12 @@ test('keeps heavy/light analysis stable through window operations and confirms s
     await expect(page.locator('textarea#ai-input')).toBeEnabled();
     await expectTraceSelectors(page, false);
     await expect(workspaceExit).toBeEnabled();
-    await expect(workspaceExit).toHaveAttribute('title', '退出双 Trace 工作区');
+    await expect(workspaceExit).toHaveAttribute('title', '收起双窗，保留 AI 对比');
     await scenario.expectFramesStable();
     await capture('08-analysis-cancelled.png');
+    await workspaceExit.click();
+    await expect(page.locator('.ai-trace-pair-workspace')).not.toBeVisible();
+    await expect(page.locator('.ai-comparison-panes')).toBeVisible();
     expect(pageErrors).toEqual([]);
   } finally {
     responseGate.release();
