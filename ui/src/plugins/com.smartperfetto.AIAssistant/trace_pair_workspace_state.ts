@@ -46,6 +46,47 @@ export type TracePairUploadHandler = (
 
 export class TracePairWorkspaceController {
   private state = createInitialTracePairWorkspaceState();
+  // Only mounted frames participate. Never persist transient connection
+  // state or let an old iframe acknowledge a replacement's connection.
+  private readonly frames = new Map<TracePairTraceSide, {
+    traceId: string;
+    status: 'loading' | 'ready' | 'failed';
+  }>();
+
+  trackFrame(side: TracePairTraceSide, traceId: string) {
+    const frame = {traceId, status: 'loading' as 'loading' | 'ready' | 'failed'};
+    this.frames.set(side, frame);
+    return {
+      set: (status: typeof frame.status) => { frame.status = status; },
+      dispose: () => {
+        if (this.frames.get(side) === frame) this.frames.delete(side);
+      },
+    };
+  }
+
+  connectionHint(): string | undefined {
+    if (!this.state.open) return undefined;
+    let loading = false;
+    for (const [side, frame] of this.frames) {
+      const trace = side === 'current' ? this.state.currentTrace : this.state.referenceTrace;
+      if (frame.traceId === trace?.id && frame.status === 'failed') {
+        return uiText('请先在连接失败的窗口重新连接', 'Reconnect the failed pane first');
+      }
+      if (frame.traceId !== trace?.id || frame.status !== 'ready') loading = true;
+    }
+    return loading ? uiText('正在连接 Trace…', 'Connecting to trace…') : undefined;
+  }
+
+  paneName(side: TracePairTraceSide): string | undefined {
+    const {currentTrace, referenceTrace} = this.state;
+    const trace = side === 'current' ? currentTrace : referenceTrace;
+    if (!trace || currentTrace?.filename !== referenceTrace?.filename) return trace?.filename;
+    const size = (item: WorkspaceTraceCatalogItem | null) =>
+      item?.size !== undefined ? `${(item.size / 1048576).toFixed(1)} MB` : undefined;
+    const tag = size(currentTrace) !== size(referenceTrace) ? size(trace) : undefined;
+    return `${tag ?? '#' + trace.id.slice(0, 6)} · ${trace.filename}`;
+  }
+
   private catalogRequest = 0;
   private uploadHandler?: TracePairUploadHandler;
   private readonly uploadRequests: Record<TracePairPaneSlot, number> = {
@@ -53,6 +94,23 @@ export class TracePairWorkspaceController {
     second: 0,
   };
   private readonly listeners = new Set<() => void>();
+  private readonly beforeSelection = new Set<() => void>();
+
+  // Give session owners a chance to save with the outgoing trace IDs.
+  // Catalog refresh, layout, and session hydration never change ownership.
+  beforeSelectionChange(listener: () => void): () => void {
+    this.beforeSelection.add(listener);
+    return () => this.beforeSelection.delete(listener);
+  }
+
+  private commitSelection(next: TracePairWorkspaceState): void {
+    if (next.currentTrace?.id !== this.state.currentTrace?.id ||
+        next.referenceTrace?.id !== this.state.referenceTrace?.id) {
+      for (const listener of this.beforeSelection) listener();
+    }
+    this.state = next;
+    this.notify();
+  }
 
   getState(): Readonly<TracePairWorkspaceState> {
     return this.state;
@@ -153,8 +211,7 @@ export class TracePairWorkspaceController {
     if (this.isUploading()) return false;
     const result = selectTraceForPane(this.state, input);
     if (result.state !== this.state) {
-      this.state = {...result.state, paneUploads: createInitialTracePairWorkspaceState().paneUploads};
-      this.notify();
+      this.commitSelection({...result.state, paneUploads: createInitialTracePairWorkspaceState().paneUploads});
     }
     return result.selected;
   }
@@ -200,14 +257,13 @@ export class TracePairWorkspaceController {
       // An older list response cannot include this upload.
       this.catalogRequest++;
       const next = result.state;
-      this.state = {
+      this.commitSelection({
         ...next,
         paneUploads: {
           ...next.paneUploads,
           [pane]: {status: 'idle', error: null},
         },
-      };
-      this.notify();
+      });
       return true;
     } catch (error) {
       if (request !== this.uploadRequests[pane]) return false;
@@ -223,8 +279,7 @@ export class TracePairWorkspaceController {
     if (this.isUploading()) return false;
     const result = swapTracePair(this.state);
     if (result.state !== this.state) {
-      this.state = {...result.state, paneUploads: createInitialTracePairWorkspaceState().paneUploads};
-      this.notify();
+      this.commitSelection({...result.state, paneUploads: createInitialTracePairWorkspaceState().paneUploads});
     }
     return result.selected;
   }
@@ -233,8 +288,7 @@ export class TracePairWorkspaceController {
     const state = clearTracePairReference(this.state);
     if (!state) return;
     this.invalidateUploadRequests();
-    this.state = {...state, paneUploads: createInitialTracePairWorkspaceState().paneUploads};
-    this.notify();
+    this.commitSelection({...state, paneUploads: createInitialTracePairWorkspaceState().paneUploads});
   }
 
   setSelectionLocked(selectionLocked: boolean): void {

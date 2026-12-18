@@ -3437,6 +3437,31 @@ describe('AIPanel trace-pair session restore', () => {
     expect(panel.saveCurrentSession).toHaveBeenCalledTimes(1);
   });
 
+  it('archives the outgoing pair before swapping and starts with a clean transcript', () => {
+    const panel = new AIPanel() as any;
+    const ctl = panel.tracePairWorkspaceController;
+    panel.state.backendTraceId = 'page';
+    panel.state.currentTraceFingerprint = 'pair-fingerprint';
+    ctl.open({scope: panel.getTracePairWorkspaceScope(), currentTrace: {id: 'page', filename: 'page.trace'}});
+    ctl.setCatalog([{id: 'other', filename: 'other.trace'}]);
+    ctl.selectTrace({pane: 'second', traceId: 'other'});
+    panel.syncTracePairStateFromController();
+    const session = panel.createNewSession();
+    panel.state.messages = [{id: 'question', role: 'user', content: 'Compare both', timestamp: Date.now()}];
+    panel.subscribeToWorkspace();
+    ctl.setLayout('vertical');
+    expect(panel.state.currentSessionId).toBe(session.sessionId);
+    ctl.swapTraces();
+    expect(sessionManager.loadSession(session.sessionId)).toMatchObject({
+      tracePairBaselineBackendTraceId: 'page', referenceBackendTraceId: 'other',
+      messages: [expect.objectContaining({content: 'Compare both'})],
+    });
+    expect(panel.state.currentSessionId).not.toBe(session.sessionId);
+    expect(panel.state.messages.some((m: {id: string}) => m.id === 'question')).toBe(false);
+    expect(panel.state.referenceTraceId).toBe('page');
+    panel.unsubscribeTracePairWorkspace();
+  });
+
   it('invalidates continuation only when the semantic pair changes', () => {
     const panel = createMutableTestPanel();
     panel.state.backendTraceId = 'backend-current';
@@ -3485,6 +3510,31 @@ describe('AIPanel trace-pair session restore', () => {
     expect(panel.state.agentRunSequence).toBe(0);
     expect(panel.state.sseLastEventId).toBeNull();
   });
+
+  it.each(['TRACE_NOT_UPLOADED', 'REFERENCE_TRACE_NOT_UPLOADED'])(
+    'keeps the host page usable when a selected pane is missing (%s)', async code => {
+      const panel = new AIPanel() as any;
+      panel.state.analysisMode = 'full';
+      panel.state.backendTraceId = 'page';
+      const ctl = panel.tracePairWorkspaceController;
+      ctl.open({scope: panel.getTracePairWorkspaceScope(), currentTrace: {id: 'page', filename: 'page.trace'}});
+      ctl.setCatalog([{id: 'a', filename: 'a.trace'}, {id: 'b', filename: 'b.trace'}]);
+      ctl.selectTrace({pane: 'first', traceId: 'a'});
+      ctl.selectTrace({pane: 'second', traceId: 'b'});
+      panel.syncTracePairStateFromController();
+      panel.ensureAgentSessionReady = vi.fn(async () => {});
+      panel.captureSelectionContext = vi.fn(async () => null);
+      panel.fetchBackend = vi.fn(async () => new Response(
+        JSON.stringify({error: 'Trace not found in backend', code}), {status: 404},
+      ));
+      await panel.handleChatMessage('compare');
+      expect(panel.fetchBackend).toHaveBeenCalled();
+      expect(panel.state.backendTraceId).toBe('page');
+      expect(ctl.getState().selectionLocked).toBe(false);
+      ctl.selectTrace({pane: 'second', traceId: 'page'});
+      expect(panel.analysisTraces()).toMatchObject({traceId: 'a', referenceTraceId: 'page'});
+    },
+  );
 
   it('sends live dual-trace workspace context with analysis requests', async () => {
     const panel = new AIPanel() as any;

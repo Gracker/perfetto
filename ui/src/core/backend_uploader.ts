@@ -420,6 +420,20 @@ export class BackendUploader {
     }
   }
 
+  // pagehide may be the last task run in the embedded document. If the
+  // browser drops the request the normal holder timeout still applies.
+  closeViewer(leaseId: string): void {
+    const url = buildSmartPerfettoWorkspaceApiUrl(
+      this.backendUrl, 'traces', `/leases/${encodeURIComponent(leaseId)}/close-viewer`,
+    );
+    void fetch(url, withSmartPerfettoAuth({
+      method: 'POST',
+      credentials: 'include',
+      headers: this.requestHeaders(),
+      keepalive: true,
+    })).catch(() => {});
+  }
+
   private async uploadUrl(url: string, filename: string): Promise<BackendUploadResult> {
     console.log(`[BackendUploader] Asking backend to fetch URL trace: ${url}`);
 

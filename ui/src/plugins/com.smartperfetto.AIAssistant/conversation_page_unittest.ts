@@ -11,7 +11,7 @@ import {
   invalidateSmartPerfettoAuthSession,
   type SmartPerfettoAuthSession,
 } from '../../core/smartperfetto_auth';
-import {ConversationPage} from './conversation_page';
+import {consumePairAssistantRequest, ConversationPage} from './conversation_page';
 import {AssistantWorkOverview} from './assistant_work_overview';
 import {clearConversationRuntimeIdentities, loadConversationStore, saveConversationStore} from './conversation_store';
 import {sessionManager} from './session_manager';
@@ -209,6 +209,9 @@ describe('ConversationPage OIDC lifecycle', () => {
       baseline: {id: 'baseline-id'},
       comparison: {id: 'comparison-id'},
     });
+    page.tracePairWorkspaceController.open({scope: page.tracePairWorkspaceController.getState().scope});
+    expect(consumePairAssistantRequest(page.tracePairWorkspaceController)).toBe(true);
+    expect(consumePairAssistantRequest(page.tracePairWorkspaceController)).toBe(false);
     expect(app.navigate).toHaveBeenCalledWith(
       expect.stringContaining(
         'smartperfettoWorkspaceTraceId=baseline-id',

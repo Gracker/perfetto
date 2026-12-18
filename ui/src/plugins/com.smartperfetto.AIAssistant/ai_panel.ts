@@ -1773,6 +1773,21 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     void this.fetchAvailableTraces();
   }
 
+  private subscribeToWorkspace(): void {
+    const controller = this.tracePairWorkspaceController;
+    const before = controller.beforeSelectionChange(() => {
+      if (controller.getState().pageTrace?.id !== this.state.backendTraceId) return;
+      if (this.state.messages.some(startsConversationRound) || this.state.latestAnalysisSnapshot) {
+        this.startFreshChat('new');
+      }
+    });
+    const after = controller.subscribe(() => {
+      this.syncTracePairStateFromController();
+      m.redraw();
+    });
+    this.unsubscribeTracePairWorkspace = () => { before(); after(); };
+  }
+
   private syncTracePairStateFromController(): void {
     const workspace = this.tracePairWorkspaceController.getState();
     if (
@@ -2196,8 +2211,12 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     const recentSessions = sessionManager.getSessionsForTrace(newFingerprint);
     const THIRTY_MINUTES = 30 * 60 * 1000;
     const now = Date.now();
+    const workspace = this.tracePairWorkspaceController.getState();
+    const livePair = workspace.referenceTrace && workspace.pageTrace?.id === this.state.backendTraceId;
     const recent = recentSessions.find(
-      (s) => s.messages.length > 0 &&
+      (s) => (!livePair || (s.referenceBackendTraceId === workspace.referenceTrace?.id &&
+        (s.tracePairBaselineBackendTraceId ?? s.backendTraceId) === workspace.currentTrace?.id)) &&
+        s.messages.length > 0 &&
         now - (s.lastActiveAt || s.createdAt) < THIRTY_MINUTES,
     );
     if (recent) {
@@ -2866,11 +2885,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
           m.redraw();
         });
     }
-    this.unsubscribeTracePairWorkspace =
-      this.tracePairWorkspaceController.subscribe(() => {
-        this.syncTracePairStateFromController();
-        m.redraw();
-      });
+    this.subscribeToWorkspace();
     // Subscribe to assistant command bus.
     this.unsubscribeClearChat = subscribeClearChat(() => {
       this.startFreshChat('clear');
@@ -3634,6 +3649,11 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     const canSendFromCurrentSurface =
       isInRpcMode || this.state.analysisMode === 'conversation';
     const analysisInputLocked = this.isAnalysisInputLocked();
+    const paneConnectionHint = this.tracePairWorkspaceController.connectionHint();
+    const baselineName = this.tracePairWorkspaceController.paneName('current') ||
+      this.state.tracePairBaselineTraceName || this.getCurrentTraceName();
+    const comparisonName = this.tracePairWorkspaceController.paneName('reference') ||
+      this.state.referenceTraceName || uiText('对比 Trace', 'Comparison Trace');
     const runSupplementOpen = this.isRunSupplementComposerOpen();
     const composerDisabled =
       (analysisInputLocked && !runSupplementOpen) || !canSendFromCurrentSurface;
@@ -3804,27 +3824,25 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                   uiText('Trace 对比', 'Trace comparison'),
                 ]),
                 m('div.ai-comparison-panes', [
-                  m('span.ai-comparison-pane.primary', {title: `${this.getTracePairPaneTitle('current')}: ${this.state.tracePairBaselineTraceName || this.getCurrentTraceName()}`}, [
+                  m('span.ai-comparison-pane.primary', {title: `${this.getTracePairPaneTitle('current')}: ${baselineName}`}, [
                     m(
                       'span.ai-comparison-pane-side',
                       this.getTracePairPaneTitle('current'),
                     ),
                     m(
                       'span.ai-comparison-pane-name',
-                      this.state.tracePairBaselineTraceName ||
-                        this.getCurrentTraceName(),
+                      baselineName,
                     ),
                   ]),
                   m('span.ai-comparison-divider', 'vs'),
-                  m('span.ai-comparison-pane.reference', {title: `${this.getTracePairPaneTitle('reference')}: ${this.state.referenceTraceName || uiText('对比 Trace', 'Comparison Trace')}`}, [
+                  m('span.ai-comparison-pane.reference', {title: `${this.getTracePairPaneTitle('reference')}: ${comparisonName}`}, [
                     m(
                       'span.ai-comparison-pane-side',
                       this.getTracePairPaneTitle('reference'),
                     ),
                     m(
                       'span.ai-comparison-pane-name',
-                      this.state.referenceTraceName ||
-                        uiText('对比 Trace', 'Comparison Trace'),
+                      comparisonName,
                     ),
                   ]),
                 ]),
@@ -4989,6 +5007,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                           ? runSupplementComposerPlaceholder()
                           : this.tracePairWorkspaceController.isUploading()
                           ? uiText('正在上传 Trace…', 'Uploading trace…')
+                          : paneConnectionHint
+                          ? paneConnectionHint
                           : this.state.tracePairWorkspaceOpen && !this.state.referenceTraceId
                           ? uiText('请先选择对比 Trace', 'Select a comparison trace first')
                           : this.state.referenceTraceId && !aiDisabled
@@ -5057,7 +5077,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                           onActivate: () => this.onProviderSelectionChange(),
                         }),
                         m('div.ai-input-divider'),
-                        analysisInputLocked
+                        analysisInputLocked && this.isAnalysisIdentityLocked()
                           ? [
                               runSupplementOpen
                                 ? m(
@@ -5112,9 +5132,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                               m(
                                 'button.ai-send-btn',
                                 {
-                                  'class': !canSendFromCurrentSurface ? 'disabled' : '',
+                                  'class': composerDisabled ? 'disabled' : '',
                                   'onclick': () => this.sendMessage(),
-                                  'disabled': !canSendFromCurrentSurface,
+                                  'disabled': composerDisabled,
                                   'title': uiText(
                                     '发送（Enter）',
                                     'Send (Enter)',
@@ -5165,7 +5185,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
 
   /** Render the preset question buttons inside the input bar controls. */
   private renderPresetQuestionButtons(isInRpcMode: boolean): m.Children {
-    if (!isInRpcMode || this.state.isLoading) {
+    if (!isInRpcMode || this.state.isLoading || this.isAnalysisInputLocked()) {
       return null;
     }
 
@@ -10938,20 +10958,28 @@ Click ⚙️ to configure backend connection.`,
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        const missingReference = errorData.code === 'REFERENCE_TRACE_NOT_UPLOADED';
         if (
-          errorData.code === 'TRACE_NOT_UPLOADED' ||
-          errorData.error?.includes('not found')
+          missingReference || errorData.code === 'TRACE_NOT_UPLOADED' ||
+          (!errorData.code && errorData.error?.includes('not found'))
         ) {
+          const missingPane = missingReference ? 'reference' : 'current';
+          const missingPage = !referenceTraceId && !missingReference && traceId === this.state.backendTraceId;
           this.addMessage({
             id: this.generateId(),
             role: 'system',
-            content: uiText(
-              '⚠️ **后端未找到该 Trace**\n\nTrace 可能已过期。请点击右上角“重试连接”按钮重新上传。',
-              '⚠️ **The backend could not find this trace**\n\nIt may have expired. Use Retry connection in the upper-right corner to upload it again.',
-            ),
+            content: referenceTraceId
+              ? uiText(
+                  `${this.getTracePairPaneTitle(missingPane)} Trace 已不可用，请在双窗中重新选择或替换文件。`,
+                  `The ${this.getTracePairPaneTitle(missingPane)} trace is unavailable. Select or replace it in split view.`,
+                )
+              : uiText(
+                  '⚠️ **后端未找到该 Trace**\n\nTrace 可能已过期。请点击右上角“重试连接”按钮重新上传。',
+                  '⚠️ **The backend could not find this trace**\n\nIt may have expired. Use Retry connection in the upper-right corner to upload it again.',
+                ),
             timestamp: Date.now(),
           });
-          this.state.backendTraceId = null;
+          if (missingPage) this.state.backendTraceId = null;
           this.retireBackendAgentSession();
           // Note: Don't return early - let finally block handle cleanup
           const error = new Error('TRACE_NOT_FOUND');
@@ -14735,6 +14763,7 @@ Click ⚙️ to configure backend connection.`,
   private isAnalysisInputLocked(): boolean {
     const workspace = this.tracePairWorkspaceController.getState();
     return (workspace.open && (this.tracePairWorkspaceController.isUploading() ||
+      !!this.tracePairWorkspaceController.connectionHint() ||
       !workspace.currentTrace || !workspace.referenceTrace)) ||
       (this.isAnalysisIdentityLocked() && !this.isConversationExecutionActive());
   }

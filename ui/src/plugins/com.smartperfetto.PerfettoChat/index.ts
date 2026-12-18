@@ -131,6 +131,9 @@ export default class implements PerfettoPlugin {
   static readonly id = id;
 
   static onActivate(app: App): void {
+    // Only the parent owns chat. Embedded viewers need no capability probe.
+    const dual = app.initialRouteArgs?.smartperfettoDualTrace;
+    if (dual === true || dual === 'true') return;
     app.pages.registerPage({
       route: CHAT_PAGE,
       render: () => app.trace ? m(ReturnToViewer, {app}) : m(StandalonePage),
@@ -140,6 +143,6 @@ export default class implements PerfettoPlugin {
 
   async onTraceLoad(trace: Trace): Promise<void> {
     // Keep network availability off the timeline load path.
-    void entries.showTrace(trace);
+    void entries?.showTrace(trace);
   }
 }

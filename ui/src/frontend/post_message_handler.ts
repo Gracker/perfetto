@@ -199,6 +199,8 @@ export function parsePostedTrace(
 // ready, so the message handler always replies to a 'PING' message with 'PONG',
 // which indicates it is ready to receive a trace.
 export function postMessageHandler(messageEvent: MessageEvent) {
+  // A queued message can outlive the iframe that posted it.
+  if (messageEvent.source === null) return;
   if (shouldGracefullyIgnoreMessage(messageEvent)) {
     // This message should not be handled in this handler,
     // because it will be handled elsewhere.
@@ -226,10 +228,7 @@ export function postMessageHandler(messageEvent: MessageEvent) {
   // * closes itself
   const fromOpenee = (messageEvent.source as WindowProxy).opener === window;
 
-  if (
-    messageEvent.source === null ||
-    !(fromOpener || fromIframeHost || fromOpenee)
-  ) {
+  if (!(fromOpener || fromIframeHost || fromOpenee)) {
     // This can happen if an extension tries to postMessage.
     return;
   }

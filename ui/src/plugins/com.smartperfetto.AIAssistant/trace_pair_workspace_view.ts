@@ -48,23 +48,26 @@ function renderSplitter(
   startResize: (event: PointerEvent) => void,
 ): m.Children {
   const state = controller.getState();
+  const disabled = state.minimizedTraceSides.size > 0 || !!state.maximizedTraceSide;
   return m(
     'div.ai-trace-pair-splitter',
     {
       role: 'separator',
-      tabindex: 0,
+      tabindex: disabled ? -1 : 0,
+      'aria-disabled': disabled ? 'true' : 'false',
       'aria-orientation': state.layout === 'horizontal' ? 'vertical' : 'horizontal',
       'aria-valuemin': 18,
       'aria-valuemax': 82,
       'aria-valuenow': Math.round(state.splitPercent),
-      title: uiText(
+      title: disabled ? uiText('还原窗口后可调整比例', 'Restore the pane to resize') : uiText(
         '拖动或使用方向键调整窗口大小；双击均分',
         'Drag or use arrow keys to resize; double-click for equal panes',
       ),
       'aria-label': uiText('调整 Trace 窗口比例', 'Resize trace panes'),
-      ondblclick: () => controller.setSplitPercent(50),
+      ondblclick: disabled ? undefined : () => controller.setSplitPercent(50),
       onpointerdown: (event: PointerEvent) => startResize(event),
       onkeydown: (event: KeyboardEvent) => {
+        if (disabled) return;
         const horizontal = state.layout === 'horizontal';
         let next: number | undefined;
         if (event.key === 'Home') next = 18;
@@ -102,6 +105,7 @@ export function renderTracePairWorkspace(
   const state = controller.getState();
   if (!state.open || !state.scope) return null;
   const floatingState = getFloatingState();
+  const connectionHint = controller.connectionHint();
   const assistantExpanded =
     floatingState.mode === 'sidebar' && !floatingState.sidebar.collapsed;
   const workspaceClass = [
@@ -133,11 +137,11 @@ export function renderTracePairWorkspace(
       ]),
       m('div.ai-trace-pair-summary', [
         m('span', state.currentTrace
-          ? `${uiText('基线', 'Baseline')}: ${state.currentTrace.filename}`
+          ? `${uiText('基线', 'Baseline')}: ${controller.paneName('current')}`
           : uiText('请选择基线 Trace', 'Select a baseline trace')),
         m('span.ai-trace-pair-summary-separator', 'vs'),
         m('span', state.referenceTrace
-          ? `${uiText('对比', 'Comparison')}: ${state.referenceTrace.filename}`
+          ? `${uiText('对比', 'Comparison')}: ${controller.paneName('reference')}`
           : uiText('请选择对比 Trace', 'Select a comparison trace')),
       ]),
       state.catalogLoading
@@ -154,9 +158,9 @@ export function renderTracePairWorkspace(
             'class': assistantExpanded ? 'active' : '',
             'onclick': onAssistant ?? toggleWorkspaceAssistant,
             'disabled': onAssistant
-              ? !state.currentTrace || !state.referenceTrace || controller.isUploading()
+              ? !state.currentTrace || !state.referenceTrace || controller.isUploading() || !!connectionHint
               : false,
-            'title': assistantExpanded
+            'title': onAssistant && connectionHint ? connectionHint : assistantExpanded
               ? uiText('收起 AI 助手', 'Collapse AI assistant')
               : onAssistant && (!state.currentTrace || !state.referenceTrace)
                 ? uiText('请先在两侧加载 Trace', 'Load both traces first')
@@ -202,7 +206,9 @@ export function renderTracePairWorkspace(
             'onclick': () => controller.close(),
             'title': state.selectionLocked
               ? uiText('分析运行中，停止后可退出双窗', 'Stop the analysis before exiting the dual-trace workspace')
-              : uiText('退出双 Trace 工作区', 'Exit the dual-trace workspace'),
+              : state.pageTrace && state.referenceTrace
+                ? uiText('收起双窗，保留 AI 对比', 'Exit split view and keep comparing in the assistant')
+                : uiText('退出双 Trace 工作区', 'Exit the dual-trace workspace'),
             'data-trace-pair-exit': '',
           },
           [m('i.pf-icon', 'close'), uiText('退出双窗', 'Exit')],

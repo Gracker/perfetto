@@ -119,6 +119,18 @@ interface ConversationPageAttrs {
   readonly onOpenProviders?: () => void;
 }
 
+// A single, explicit click should survive the SPA transition to the viewer.
+// Reloading or opening a trace normally must never pop up the assistant.
+let requestedPair: {baseline: string; comparison: string} | undefined;
+
+export function consumePairAssistantRequest(controller: TracePairWorkspaceController): boolean {
+  const request = requestedPair;
+  requestedPair = undefined;
+  const state = controller.getState();
+  return !!request && state.open && request.baseline === state.currentTrace?.id &&
+    request.comparison === state.referenceTrace?.id;
+}
+
 export class ConversationPage implements m.ClassComponent<ConversationPageAttrs> {
   private readonly authLifecycle = new PageAuthLifecycle(
     (transition) => this.handleAuthTransition(transition),
@@ -582,6 +594,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
     if (!state.currentTrace || !state.referenceTrace) return;
     this.tracePairWorkspaceController.close();
     persistTracePairWorkspace(state, this.settings.backendUrl);
+    requestedPair = {baseline: state.currentTrace.id, comparison: state.referenceTrace.id};
     app.navigate(
       buildWorkspaceTraceViewerHash({
         id: state.currentTrace.id,
