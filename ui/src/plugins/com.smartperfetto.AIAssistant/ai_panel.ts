@@ -1707,6 +1707,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
   }
 
   private getCurrentTraceName(): string {
+    const page = this.tracePairWorkspaceController.getState().pageTrace;
+    if (page?.filename && page.id === this.state.backendTraceId) return page.filename;
     return getCanonicalTraceName(
       this.trace?.traceInfo,
       uiText('当前 Trace', 'Current trace'),
@@ -1744,7 +1746,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       scope: this.getTracePairWorkspaceScope(),
       currentTrace: {
         id: this.state.backendTraceId,
-        filename: this.getCurrentTraceName(),
+        filename: [saved.baseline, saved.comparison].find(
+          trace => trace.id === this.state.backendTraceId,
+        )?.filename ?? this.getCurrentTraceName(),
         fingerprint:
           this.state.currentTraceFingerprint ||
           this.getTraceFingerprint() ||

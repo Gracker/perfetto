@@ -3201,8 +3201,8 @@ describe('AIPanel trace-pair session restore', () => {
 
     expect(panel.tracePairWorkspaceController.getState()).toMatchObject({
       open: true,
-      currentTrace: {id: 'backend-baseline'},
-      referenceTrace: {id: 'backend-comparison'},
+      currentTrace: {id: 'backend-baseline', filename: 'baseline.pftrace'},
+      referenceTrace: {id: 'backend-comparison', filename: 'comparison.pftrace'},
     });
     expect(panel.state.referenceTraceId).toBe('backend-comparison');
     expect(panel.fetchAvailableTraces).toHaveBeenCalledTimes(1);
