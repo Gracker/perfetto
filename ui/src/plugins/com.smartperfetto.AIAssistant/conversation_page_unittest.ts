@@ -144,15 +144,18 @@ describe('ConversationPage OIDC lifecycle', () => {
     }
   });
 
-  it('opens an empty dual-trace launcher without an active trace in local mode', () => {
+  it('offers workspace traces in the empty dual-trace launcher without auto-selecting a file', async () => {
     window.__SMARTPERFETTO_CONFIG__ = {
       oidcEnabled: false,
       backendUrl: 'http://backend',
     };
     window.__SMARTPERFETTO_AUTH_SESSION__ = undefined;
+    const catalog = [{id: 'history', filename: 'history.trace'}];
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({traces: catalog}))));
     const page = createPage();
 
     page.openTracePairWorkspace();
+    await vi.waitFor(() => expect(page.tracePairWorkspaceController.getState().catalog).toEqual(catalog));
 
     expect(page.tracePairWorkspaceController.getState()).toMatchObject({
       open: true,
@@ -170,6 +173,7 @@ describe('ConversationPage OIDC lifecycle', () => {
     };
     window.__SMARTPERFETTO_AUTH_SESSION__ = undefined;
     const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({traces: []})))
       .mockResolvedValueOnce(new Response(JSON.stringify({
         success: true,
         trace: {id: 'baseline-id', leaseId: 'baseline-lease'},
@@ -210,7 +214,8 @@ describe('ConversationPage OIDC lifecycle', () => {
         'smartperfettoWorkspaceTraceId=baseline-id',
       ),
     );
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/upload'))).toHaveLength(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
     page.onremove();
   });
 

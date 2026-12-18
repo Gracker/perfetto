@@ -117,6 +117,57 @@ describe('TracePairWorkspace', () => {
     ).toContain('replacement failed');
   });
 
+  it('reconnects only changed panes, including a new upload, history selection and swap', async () => {
+    controller.selectTrace({pane: 'second', traceId: 'history-a'});
+    controller.setUploadHandler(async () => ({id: 'uploaded', filename: 'launch_light.pftrace'}));
+    m.mount(root, {view: () => m(TracePairWorkspace, {controller})});
+    const frames = () => Array.from(root.querySelectorAll('iframe'));
+    const original = frames();
+    await controller.uploadTrace('first', new File(['trace'], 'launch_light.pftrace'));
+    m.redraw.sync();
+    const replaced = frames();
+    expect(replaced[0]).not.toBe(original[0]);
+    expect(replaced[0]?.src).toContain('smartperfettoTraceId=uploaded');
+    expect(replaced[1]).toBe(original[1]);
+    const select = root.querySelector('select')!;
+    expect(select.value).toBe('uploaded');
+    select.value = 'history-b';
+    select.dispatchEvent(new Event('change', {bubbles: true}));
+    m.redraw.sync();
+    const selected = frames();
+    expect(selected[0]).not.toBe(replaced[0]);
+    expect(selected[1]).toBe(original[1]);
+    controller.swapTraces();
+    m.redraw.sync();
+    const swapped = frames();
+    expect(swapped[0]).not.toBe(selected[0]);
+    expect(swapped[1]).not.toBe(selected[1]);
+    expect(swapped[0]?.src).toContain('smartperfettoTraceId=history-a');
+    expect(swapped[1]?.src).toContain('smartperfettoTraceId=history-b');
+  });
+
+  it('ignores stale connection receipts and reconnects a failed pane', () => {
+    m.mount(root, {view: () => m(TracePairWorkspace, {controller})});
+    const original = root.querySelector('iframe')!;
+    const status = (frame: HTMLIFrameElement, traceId: string, value: string) => {
+      window.dispatchEvent(new MessageEvent('message', {
+        origin: window.location.origin, source: frame.contentWindow,
+        data: {type: 'smartperfetto:trace-pane-status', traceId, status: value},
+      }));
+      m.redraw.sync();
+    };
+    status(original, 'current', 'failed');
+    root.querySelector<HTMLButtonElement>('.ai-trace-pair-overlay button')!.click();
+    m.redraw.sync();
+    const fresh = root.querySelector('iframe')!;
+    expect(fresh).not.toBe(original);
+    status(original, 'current', 'ready');
+    status(fresh, 'other', 'ready');
+    expect(root.querySelector('.ai-trace-pair-overlay')).not.toBeNull();
+    status(fresh, 'current', 'ready');
+    expect(root.querySelector('.ai-trace-pair-overlay')).toBeNull();
+  });
+
   it('keeps both iframe nodes alive across layout-only changes', () => {
     controller.selectTrace({pane: 'second', traceId: 'history-a'});
     m.mount(root, {view: () => m(TracePairWorkspace, {controller})});

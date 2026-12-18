@@ -8,9 +8,10 @@ import {AssistantWorkOverview} from './assistant_work_overview';
 import type {ConversationContextRequest, ConversationStatusResponse} from './generated/data_contract.types';
 import type {App} from '../../public/app';
 import {BackendUploader} from '../../core/backend_uploader';
-import {getSmartPerfettoRequestContext} from '../../core/smartperfetto_request_context';
+import {buildSmartPerfettoContextHeaders, buildSmartPerfettoWorkspaceApiUrl, getSmartPerfettoRequestContext} from '../../core/smartperfetto_request_context';
 import {buildWorkspaceTraceViewerHash} from '../../core/workspace_trace_launch';
-import {isSmartPerfettoOidcMode} from '../../core/smartperfetto_auth';
+import {parseWorkspaceTraceCatalogResponse} from './workspace_trace_catalog';
+import {isSmartPerfettoOidcMode, smartPerfettoFetch} from '../../core/smartperfetto_auth';
 
 import {
   analysisAuthorizationKey,
@@ -272,7 +273,9 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
       m('header.ai-conversation-page-header', [
         m('div', [
           m('h1', uiText('AI 对话', 'AI Conversation')),
-          m('p', this.nextTraceId ? uiText('此对话已附加 Trace。', 'This conversation has an attached trace.')
+          m('p', this.nextTraceId && this.store.referenceTraceId
+            ? uiText('此对话已附加两份 Trace。', 'This conversation has two attached traces.')
+            : this.nextTraceId ? uiText('此对话已附加 Trace。', 'This conversation has an attached trace.')
             : this.store.traceId ? uiText(
               '历史对话附加过 Trace。在这里直接提问会开始不带 Trace 的新对话。要继续查原录制，请在「工作概览」打开原对话，选择「继续此对话」。',
               'The previous conversation used a trace. Asking here starts a chat without it. To use its trace, open it in Work overview and choose Continue this conversation.',
@@ -294,7 +297,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
                   'OIDC Viewer 使用页面本地 Trace，不支持后端双窗上传',
                   'OIDC Viewer uses page-local traces and does not support backend dual uploads',
                 )
-              : uiText('打开空双窗并上传两份 Trace', 'Open empty dual view and upload two traces'),
+              : uiText('选择或上传两份 Trace', 'Select or upload two traces'),
           }, uiText('双 Trace', 'Dual Trace')),
           m('button', {
             onclick: () => void this.startNewConversation(),
@@ -519,6 +522,33 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
   private openTracePairWorkspace(): void {
     if (isSmartPerfettoOidcMode()) return;
     this.tracePairWorkspaceController.open({scope: this.tracePairScope()});
+    void this.loadTraceCatalog();
+  }
+
+  private async loadTraceCatalog(): Promise<void> {
+    const authority = this.authLifecycle.capture();
+    if (!authority) return;
+    const workspace = this.tracePairWorkspaceController;
+    const request = workspace.beginCatalogLoad();
+    const controller = this.authLifecycle.createAbortController(authority);
+    const apiKey = this.settings.backendApiKey?.trim();
+    try {
+      const url = buildSmartPerfettoWorkspaceApiUrl(this.settings.backendUrl, 'traces');
+      const response = await smartPerfettoFetch(url, {
+        signal: controller.signal,
+        headers: buildSmartPerfettoContextHeaders(apiKey
+          ? {'x-api-key': apiKey, Authorization: `Bearer ${apiKey}`} : {}),
+      });
+      const catalog = response.ok ? parseWorkspaceTraceCatalogResponse(await response.json()) : undefined;
+      if (!catalog?.ok) throw new Error();
+      if (this.authLifecycle.isCurrent(authority)) workspace.completeCatalogLoad(request, catalog.items);
+    } catch {
+      if (this.authLifecycle.isCurrent(authority)) {
+        workspace.failCatalogLoad(request, uiText('无法加载 Trace 列表', 'Unable to load trace catalog'));
+      }
+    } finally {
+      this.authLifecycle.releaseAbortController(controller);
+    }
   }
 
   private restoreTracePairWorkspace(): void {
@@ -543,7 +573,8 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
     }
     this.tracePairWorkspaceController.setLayout(saved.layout);
     this.tracePairWorkspaceController.setSplitPercent(saved.splitPercent);
-    if (!saved.open) this.tracePairWorkspaceController.close();
+    if (saved.open) void this.loadTraceCatalog();
+    else this.tracePairWorkspaceController.close();
   }
 
   private launchTracePairAnalysis(app: App): void {
@@ -672,7 +703,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
     const traceId = this.nextTraceId;
     if (this.store.traceId && !traceId) {
       this.startQueue.reset();
-      this.store = {...this.store, sessionId: undefined, conversationId: undefined, traceId: undefined};
+      this.store = {...this.store, sessionId: undefined, conversationId: undefined, traceId: undefined, referenceTraceId: undefined};
       saveConversationStore(this.store);
       this.store = appendConversationMessage(this.settings.backendUrl, {
         id: messageId('assistant'),
@@ -702,7 +733,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
         apiKey: this.settings.backendApiKey,
       }, {
         query,
-        ...(traceId ? {traceId} : {}),
+        ...(traceId ? {traceId, referenceTraceId: this.store.referenceTraceId} : {}),
         analysisContext,
       });
       if (

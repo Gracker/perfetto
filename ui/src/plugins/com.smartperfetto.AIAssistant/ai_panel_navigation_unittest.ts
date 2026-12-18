@@ -1758,6 +1758,35 @@ describe('AIPanel per-turn analysis mode', () => {
     expect(panel.state.messages.every((message: any) => message.configurationAction === undefined)).toBe(true);
   });
 
+  it('sends the live pair in chat, retaining layout changes and retiring the session on swap', async () => {
+    const panel = createModePanel();
+    panel.state.analysisMode = 'conversation';
+    panel.hydrateConversationHistory = vi.fn(async () => undefined);
+    clearConversationRuntimeIdentities();
+    const workspace = panel.tracePairWorkspaceController;
+    workspace.open({scope: panel.getTracePairWorkspaceScope(), currentTrace: {id: 'trace-current', filename: 'page.trace'}});
+    workspace.setCatalog([{id: 'a', filename: 'first.trace'}, {id: 'b', filename: 'second.trace'}]);
+    workspace.selectTrace({pane: 'first', traceId: 'a'});
+    workspace.selectTrace({pane: 'second', traceId: 'b'});
+    const posts: any[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'POST') {
+        posts.push(JSON.parse(String(init.body)));
+        return new Response(JSON.stringify({sessionId: 'chat', runId: 'run-' + posts.length,
+          isNewSession: posts.length !== 2, traceContextAttached: true}));
+      }
+      return new Response('event: run_completed\ndata: {"outcome":{"kind":"answered","message":"ok"}}\n\n');
+    });
+    await panel.handleChatMessage('compare');
+    workspace.setLayout('vertical');
+    await panel.handleChatMessage('why');
+    workspace.swapTraces();
+    await panel.handleChatMessage('compare again');
+    clearConversationRuntimeIdentities();
+    expect(posts.map(body => [body.sessionId, body.traceId, body.referenceTraceId, body.options.tracePairContext.primarySide]))
+      .toEqual([[undefined, 'a', 'b', 'left'], ['chat', 'a', 'b', 'top'], [undefined, 'b', 'a', 'top']]);
+  });
+
   it('restarts a conversation whose authorization changed and resends the question once', async () => {
     const panel = createModePanel();
     panel.state.analysisMode = 'conversation';

@@ -54,8 +54,8 @@ function renderSplitter(
       role: 'separator',
       tabindex: 0,
       'aria-orientation': state.layout === 'horizontal' ? 'vertical' : 'horizontal',
-      'aria-valuemin': 20,
-      'aria-valuemax': 80,
+      'aria-valuemin': 18,
+      'aria-valuemax': 82,
       'aria-valuenow': Math.round(state.splitPercent),
       title: uiText(
         '拖动或使用方向键调整窗口大小；双击均分',
@@ -67,8 +67,8 @@ function renderSplitter(
       onkeydown: (event: KeyboardEvent) => {
         const horizontal = state.layout === 'horizontal';
         let next: number | undefined;
-        if (event.key === 'Home') next = 20;
-        if (event.key === 'End') next = 80;
+        if (event.key === 'Home') next = 18;
+        if (event.key === 'End') next = 82;
         if ((horizontal && event.key === 'ArrowLeft') || (!horizontal && event.key === 'ArrowUp')) {
           next = state.splitPercent - 2;
         }
@@ -154,7 +154,7 @@ export function renderTracePairWorkspace(
             'class': assistantExpanded ? 'active' : '',
             'onclick': onAssistant ?? toggleWorkspaceAssistant,
             'disabled': onAssistant
-              ? !state.currentTrace || !state.referenceTrace
+              ? !state.currentTrace || !state.referenceTrace || controller.isUploading()
               : false,
             'title': assistantExpanded
               ? uiText('收起 AI 助手', 'Collapse AI assistant')
@@ -176,14 +176,14 @@ export function renderTracePairWorkspace(
           'button.ai-trace-pair-tool-btn',
           {
             type: 'button',
-            disabled: state.selectionLocked || !state.referenceTrace,
+            disabled: state.selectionLocked || controller.isUploading() || !state.currentTrace || !state.referenceTrace,
             onclick: () => controller.swapTraces(),
             title: state.selectionLocked
               ? uiText('分析运行中，Trace 交换已锁定', 'Trace swapping is locked while analysis is running')
               : uiText('交换基线与对比 Trace', 'Swap baseline and comparison traces'),
             'data-trace-pair-swap': '',
           },
-          [m('i.pf-icon', 'swap_horiz'), uiText('交换', 'Swap')],
+          [m('i.pf-icon', state.layout === 'vertical' ? 'swap_vert' : 'swap_horiz'), uiText('交换两窗', 'Swap panes')],
         ),
         m(
           'button.ai-trace-pair-tool-btn',

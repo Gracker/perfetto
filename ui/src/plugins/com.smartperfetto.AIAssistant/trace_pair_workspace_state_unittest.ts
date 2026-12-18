@@ -129,6 +129,20 @@ describe('TracePairWorkspaceController', () => {
     });
   });
 
+  it('rejects interleaved swaps and reports a lock acquired during upload', async () => {
+    controller.selectTrace({pane: 'second', traceId: 'history-a'});
+    controller.setUploadHandler(async () => ({id: 'replacement', filename: 'replacement.trace'}));
+    const pending = controller.uploadTrace('first', new File(['data'], 'replacement.trace'));
+    expect(controller.swapTraces()).toBe(false);
+    expect(controller.selectTrace({pane: 'first', traceId: 'history-b'})).toBe(false);
+    controller.setSelectionLocked(true);
+    expect(await pending).toBe(false);
+    expect(controller.getState()).toMatchObject({
+      currentTrace: {id: 'backend-current'}, referenceTrace: {id: 'history-a'},
+      paneUploads: {first: {status: 'failed'}},
+    });
+  });
+
   it('blocks pane uploads while analysis identity is locked', async () => {
     const upload = vi.fn();
     controller.setUploadHandler(upload);
