@@ -46,6 +46,7 @@ export function getTracePairLayoutSignature(
     state.open,
     state.layout,
     state.currentPane,
+    state.currentTrace?.id || '',
     state.referenceTrace?.id || '',
     state.splitPercent,
     state.maximizedTraceSide || '',

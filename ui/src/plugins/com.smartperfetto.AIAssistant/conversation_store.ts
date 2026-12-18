@@ -60,6 +60,7 @@ const pendingRestores = new Map<string, {
 interface ConversationRuntimeIdentity {
   sessionId?: string;
   traceId?: string;
+  referenceTraceId?: string;
 }
 
 const oidcRuntimeIdentities = new Map<string, ConversationRuntimeIdentity>();
@@ -92,6 +93,7 @@ export interface StoredConversation {
   activeRunId?: string;
   sessionId?: string;
   traceId?: string;
+  referenceTraceId?: string;
   messages: StoredConversationMessage[];
   updatedAt: number;
 }
@@ -154,6 +156,7 @@ export function loadConversationStore(backendUrl: string): StoredConversation {
       conversationId,
       sessionId: identity?.sessionId,
       traceId: identity?.traceId,
+      referenceTraceId: identity?.referenceTraceId,
       messages: parsed.messages.filter((message): message is StoredConversationMessage => (
         Boolean(message) && typeof message.id === 'string' &&
         (message.role === 'user' || message.role === 'assistant') &&
@@ -176,7 +179,7 @@ export function saveConversationStore(store: StoredConversation): void {
     runtimeStores.set(identityKey, store);
     if (store.sessionId || store.traceId) {
       oidcRuntimeIdentities.set(identityKey, {
-        sessionId: store.sessionId, traceId: store.traceId,
+        sessionId: store.sessionId, traceId: store.traceId, referenceTraceId: store.referenceTraceId,
       });
     } else {
       oidcRuntimeIdentities.delete(identityKey);
@@ -266,6 +269,7 @@ export function conversationStoreFromSnapshot(backendUrl: string, restored: Conv
     conversationId: restored.sessionId,
     sessionId: restored.sessionId,
     traceId: restored.traceContext.kind === 'attached' ? restored.traceContext.traceId : undefined,
+    referenceTraceId: restored.traceContext.kind === 'attached' ? restored.traceContext.referenceTraceId : undefined,
     messages,
     recoveryStatus: restored.recoveryStatus,
     activeRunId: restored.activeRunId,

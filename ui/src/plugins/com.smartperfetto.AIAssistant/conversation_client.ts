@@ -12,6 +12,7 @@ import {uiText} from './ui_language';
 import type {
   AnalysisContextSelection,
   SelectionContext,
+  TracePairContext,
 } from './types';
 
 export interface ConversationEvidenceRef {
@@ -43,7 +44,7 @@ export interface ConversationSnapshot {
   success: true;
   sessionId: string;
   status: string;
-  traceContext: {kind: 'none'} | {kind: 'attached'; traceId: string};
+  traceContext: {kind: 'none'} | {kind: 'attached'; traceId: string; referenceTraceId?: string};
   history: Array<{
     role: 'user' | 'assistant'; content: string;
     turnId?: string; sourceDerived?: boolean; turn?: ConversationHistoryTurn;
@@ -97,6 +98,8 @@ export interface StartConversationInput {
   query: string;
   sessionId?: string;
   traceId?: string;
+  referenceTraceId?: string;
+  tracePairContext?: TracePairContext;
   analysisContext?: AnalysisContextSelection;
   selectionContext?: SelectionContext;
   signal?: AbortSignal;
@@ -171,6 +174,7 @@ export async function startConversationTurn(
   const analysisContext = input.analysisContext;
   const options = {
     ...(analysisContext ? analysisContextRequestFields(analysisContext) : {}),
+    ...(input.tracePairContext ? {tracePairContext: input.tracePairContext} : {}),
     ...(input.selectionContext
       ? {selectionContext: input.selectionContext}
       : {}),
@@ -183,6 +187,7 @@ export async function startConversationTurn(
       query: input.query,
       ...(input.sessionId ? {sessionId: input.sessionId} : {}),
       ...(input.traceId ? {traceId: input.traceId} : {}),
+      ...(input.referenceTraceId ? {referenceTraceId: input.referenceTraceId} : {}),
       ...(Object.keys(options).length > 0 ? {options} : {}),
     }),
   });

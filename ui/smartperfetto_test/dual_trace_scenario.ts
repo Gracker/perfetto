@@ -207,13 +207,17 @@ export class DualTraceScenario {
 
   private async swapTraceRolesTwice(): Promise<void> {
     const swap = this.page.locator('button[data-trace-pair-swap]');
-    await swap.click();
-    await expect(
-      this.page.locator('section[data-trace-side="current"] select'),
-    ).toHaveValue(this.lightTrace?.id ?? '');
-    await swap.click();
-    await expect(
-      this.page.locator('section[data-trace-side="current"] select'),
-    ).toHaveValue(this.heavyHistoryTrace?.id ?? '');
+    const first = this.heavyHistoryTrace!.id;
+    const second = this.lightTrace!.id;
+    for (const [current, reference] of [[second, first], [first, second]] as const) {
+      const start = this.ledger.traceViewerUrls.length;
+      await swap.click();
+      await expect(this.page.locator('section[data-trace-side="current"] select')).toHaveValue(current);
+      await expect(this.page.locator('section[data-trace-side="reference"] select')).toHaveValue(reference);
+      await expect.poll(() => this.ledger.traceViewerUrls.slice(start)
+        .map(url => new URL(url).pathname.split('/').at(-2)).sort()).toEqual([current, reference].sort());
+      await waitForEmbeddedTraces(this.page);
+      await expect(this.page.locator('.ai-trace-pair-overlay')).toHaveCount(0);
+    }
   }
 }

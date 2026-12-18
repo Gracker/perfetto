@@ -37,8 +37,10 @@ export function assertMonotonicCursors(
   const cursors = ledger
     .streamsForSession(sessionId)
     .map((request) => request.lastEventId);
-  for (let index = 1; index < cursors.length; index++) {
-    expect(cursors[index]).toBeGreaterThanOrEqual(cursors[index - 1]);
+  let previous: number | undefined;
+  for (const cursor of cursors) {
+    if (previous !== undefined) expect(cursor).toBeGreaterThanOrEqual(previous);
+    previous = cursor;
   }
 }
 

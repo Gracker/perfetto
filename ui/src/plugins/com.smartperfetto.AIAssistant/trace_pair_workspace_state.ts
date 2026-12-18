@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Gracker (Chris)
 // This file is part of SmartPerfetto. See LICENSE for details.
 
+import {uiText} from './ui_language';
 import type {TracePairLayout, TracePairTraceSide} from './types';
 import type {WorkspaceTraceCatalogItem} from './workspace_trace_catalog';
 import {
@@ -68,6 +69,7 @@ export class TracePairWorkspaceController {
       this.state.pageTrace?.id !== input.currentTrace?.id
     ) {
       this.invalidateUploadRequests();
+      this.catalogRequest++;
     }
     this.state = openTracePairWorkspace(this.state, input);
     this.notify();
@@ -148,9 +150,10 @@ export class TracePairWorkspaceController {
   }
 
   selectTrace(input: SelectTraceForPaneInput): boolean {
+    if (this.isUploading()) return false;
     const result = selectTraceForPane(this.state, input);
     if (result.state !== this.state) {
-      this.state = result.state;
+      this.state = {...result.state, paneUploads: createInitialTracePairWorkspaceState().paneUploads};
       this.notify();
     }
     return result.selected;
@@ -171,11 +174,17 @@ export class TracePairWorkspaceController {
     return this.uploadHandler !== undefined;
   }
 
+  isUploading(): boolean {
+    return Object.values(this.state.paneUploads).some(upload => upload.status === 'uploading');
+  }
+
   async uploadTrace(pane: TracePairPaneSlot, file: File): Promise<boolean> {
-    if (this.state.selectionLocked || !this.uploadHandler || file.size === 0) {
+    if (this.state.selectionLocked || !this.uploadHandler) return false;
+    const request = ++this.uploadRequests[pane];
+    if (file.size === 0) {
+      this.setPaneUploadState(pane, {status: 'failed', error: uiText('文件为空', 'The file is empty')});
       return false;
     }
-    const request = ++this.uploadRequests[pane];
     this.setPaneUploadState(pane, {status: 'uploading', error: null});
     try {
       const trace = await this.uploadHandler(pane, file);
@@ -184,8 +193,13 @@ export class TracePairWorkspaceController {
         ...this.state.catalog.filter((item) => item.id !== trace.id),
         trace,
       ];
-      let next = reconcileTracePairCatalog(this.state, catalog);
-      next = selectTraceForPane(next, {pane, traceId: trace.id}).state;
+      const result = selectTraceForPane(reconcileTracePairCatalog(this.state, catalog), {pane, traceId: trace.id});
+      if (!result.selected) {
+        throw new Error(uiText('未能切换 Trace，请重试', 'Could not switch traces. Try again.'));
+      }
+      // An older list response cannot include this upload.
+      this.catalogRequest++;
+      const next = result.state;
       this.state = {
         ...next,
         paneUploads: {
@@ -206,9 +220,10 @@ export class TracePairWorkspaceController {
   }
 
   swapTraces(): boolean {
+    if (this.isUploading()) return false;
     const result = swapTracePair(this.state);
     if (result.state !== this.state) {
-      this.state = result.state;
+      this.state = {...result.state, paneUploads: createInitialTracePairWorkspaceState().paneUploads};
       this.notify();
     }
     return result.selected;
@@ -217,7 +232,8 @@ export class TracePairWorkspaceController {
   clearReference(): void {
     const state = clearTracePairReference(this.state);
     if (!state) return;
-    this.state = state;
+    this.invalidateUploadRequests();
+    this.state = {...state, paneUploads: createInitialTracePairWorkspaceState().paneUploads};
     this.notify();
   }
 

@@ -244,7 +244,8 @@ export default class implements PerfettoPlugin {
       if (
         launch &&
         saved?.open &&
-        saved.baseline?.id === launch.traceId &&
+        saved.baseline &&
+        (saved.pageTraceId ?? saved.baseline.id) === launch.traceId &&
         saved.comparison
       ) {
         const context = getSmartPerfettoRequestContext();
@@ -259,12 +260,16 @@ export default class implements PerfettoPlugin {
             ].join(':'),
             backendUrl: settings.backendUrl,
           },
-          currentTrace: saved.baseline,
+          currentTrace: {id: launch.traceId, filename: launch.traceFileName},
         });
         tracePairWorkspaceController.setCatalog([
           saved.baseline,
           saved.comparison,
         ]);
+        tracePairWorkspaceController.selectTrace({
+          pane: 'first',
+          traceId: saved.baseline.id,
+        });
         tracePairWorkspaceController.selectTrace({
           pane: 'second',
           traceId: saved.comparison.id,

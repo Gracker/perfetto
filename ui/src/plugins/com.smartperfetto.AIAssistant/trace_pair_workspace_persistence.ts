@@ -22,6 +22,7 @@ const PersistedTracePairWorkspaceSchema = z.object({
   schemaVersion: z.literal(1),
   backendUrl: z.string().trim().min(1),
   open: z.boolean(),
+  pageTraceId: z.string().optional(),
   baseline: TraceSchema.optional(),
   comparison: TraceSchema.optional(),
   layout: z.enum(['horizontal', 'vertical']),
@@ -31,6 +32,7 @@ const PersistedTracePairWorkspaceSchema = z.object({
 
 export interface PersistedTracePairWorkspace {
   readonly open: boolean;
+  readonly pageTraceId?: string;
   readonly baseline?: WorkspaceTraceCatalogItem;
   readonly comparison?: WorkspaceTraceCatalogItem;
   readonly layout: 'horizontal' | 'vertical';
@@ -57,6 +59,7 @@ export function persistTracePairWorkspace(
         schemaVersion: 1,
         backendUrl: normalizeBackendUrl(backendUrl),
         open: state.open,
+        pageTraceId: state.pageTrace?.id,
         ...(state.currentTrace ? {baseline: state.currentTrace} : {}),
         ...(state.referenceTrace ? {comparison: state.referenceTrace} : {}),
         layout: state.layout,
@@ -86,6 +89,7 @@ export function loadPersistedTracePairWorkspace(
     }
     return {
       open: parsed.data.open,
+      pageTraceId: parsed.data.pageTraceId,
       ...(parsed.data.baseline ? {baseline: parsed.data.baseline} : {}),
       ...(parsed.data.comparison
         ? {comparison: parsed.data.comparison}

@@ -71,6 +71,7 @@ import {getBackendUploader} from '../core/backend_uploader';
 import {isSmartPerfettoOidcMode} from '../core/smartperfetto_auth';
 import type {Route} from '../public/app';
 import {
+  TRACE_PANE_STATUS,
   parseWorkspaceTraceLaunch,
   workspaceViewerDocumentUrl,
 } from '../core/workspace_trace_launch';
@@ -173,6 +174,14 @@ async function maybeOpenSmartPerfettoDualTracePane(
     return false;
   }
 
+  const notifyParent = (status: 'ready' | 'failed') => {
+    if (window.parent !== window) {
+      window.parent.postMessage(
+        {type: TRACE_PANE_STATUS, traceId, status},
+        window.location.origin,
+      );
+    }
+  };
   try {
     const pane =
       typeof route.args.smartperfettoPane === 'string'
@@ -182,7 +191,7 @@ async function maybeOpenSmartPerfettoDualTracePane(
       traceId,
       `dual-trace:${pane}`,
     );
-    if (!result.success || !result.rpcTarget) {
+    if (!result.success || result.traceId !== traceId || !result.rpcTarget) {
       throw new Error(result.error ?? 'Backend did not return an RPC target');
     }
     const state = await HttpRpcEngine.checkTargetConnection(result.rpcTarget);
@@ -194,7 +203,9 @@ async function maybeOpenSmartPerfettoDualTracePane(
     HttpRpcEngine.setRpcTarget(result.rpcTarget);
     app.httpRpc.httpRpcAvailable = true;
     await app.openTraceFromHttpRpc();
+    notifyParent('ready');
   } catch (error) {
+    notifyParent('failed');
     reportError(error);
   }
   return true;

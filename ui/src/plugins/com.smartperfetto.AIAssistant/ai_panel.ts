@@ -816,7 +816,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
   private conversationRestorePromise?: Promise<void>;
   private conversationRestoreAuthority = '';
   private conversationRestoreCredential?: string;
-  private conversationRestoreTraceId: string | null = null;
+  private conversationRestoreTraceKey: string | null = null;
   private conversationRestoreContextKey = '';
   private conversationRestoreOrdinal = 0;
   private readonly conversationMessageIds = new Set<string>();
@@ -863,6 +863,12 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
   }
 
   private messageMarkdown(msg: Message): string {
+    if (msg.flowTag === 'welcome' && this.state.referenceTraceId && !this.isAiDisabled()) {
+      return uiText(
+        '默认比较两份 Trace，也可以指定只看其中一侧。',
+        'Questions compare both traces by default. You can also ask about just one side.',
+      );
+    }
     return msg.conclusionEvidenceMarkdown
       ? `${msg.conclusionEvidenceMarkdown}\n\n## ${uiText('模型分析', 'Model analysis')}\n\n${msg.content}`
       : msg.content;
@@ -1701,6 +1707,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
   }
 
   private getCurrentTraceName(): string {
+    const page = this.tracePairWorkspaceController.getState().pageTrace;
+    if (page?.filename && page.id === this.state.backendTraceId) return page.filename;
     return getCanonicalTraceName(
       this.trace?.traceInfo,
       uiText('当前 Trace', 'Current trace'),
@@ -1728,7 +1736,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     );
     if (
       !saved?.open ||
-      saved.baseline?.id !== this.state.backendTraceId ||
+      !saved.baseline ||
+      (saved.pageTraceId ?? saved.baseline.id) !== this.state.backendTraceId ||
       !saved.comparison
     ) {
       return;
@@ -1737,7 +1746,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       scope: this.getTracePairWorkspaceScope(),
       currentTrace: {
         id: this.state.backendTraceId,
-        filename: saved.baseline.filename,
+        filename: [saved.baseline, saved.comparison].find(
+          trace => trace.id === this.state.backendTraceId,
+        )?.filename ?? this.getCurrentTraceName(),
         fingerprint:
           this.state.currentTraceFingerprint ||
           this.getTraceFingerprint() ||
@@ -1748,6 +1759,10 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       saved.baseline,
       saved.comparison,
     ]);
+    this.tracePairWorkspaceController.selectTrace({
+      pane: 'first',
+      traceId: saved.baseline.id,
+    });
     this.tracePairWorkspaceController.selectTrace({
       pane: 'second',
       traceId: saved.comparison.id,
@@ -1906,6 +1921,22 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
         ? new Set(workspace.minimizedTraceSides)
         : this.state.tracePairMinimizedTraceSides,
     });
+  }
+
+  private analysisTraces() {
+    const tracePairContext = this.buildTracePairContext();
+    const baseline = tracePairContext?.panes.find(pane => pane.traceSide === 'current');
+    const reference = tracePairContext?.panes.find(pane => pane.traceSide === 'reference');
+    return {
+      traceId: baseline?.traceId ?? this.state.backendTraceId ?? undefined,
+      referenceTraceId: reference?.traceId,
+      tracePairContext,
+    };
+  }
+
+  private conversationTraceKey(): string {
+    const {traceId, referenceTraceId} = this.analysisTraces();
+    return JSON.stringify([traceId, referenceTraceId]);
   }
 
   private buildTracePairSessionFields(): Partial<AISession> {
@@ -3868,7 +3899,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                 : null,
 
               // Scene Navigation Bar (场景导航 - 自动检测 Trace 中的操作场景)
-              isInRpcMode && this.trace
+              isInRpcMode && this.trace && this.canUsePageSelection()
                 ? m(SceneNavigationBar, {
                     scenes: this.state.detectedScenes,
                     trace: this.trace,
@@ -3886,7 +3917,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                 : null,
 
               // Navigation Bookmark Bar (显示AI识别的关键时间点)
-              this.state.bookmarks.length > 0 && this.trace
+              this.state.bookmarks.length > 0 && this.trace && this.canUsePageSelection()
                 ? m(NavigationBookmarkBar, {
                     bookmarks: this.state.bookmarks,
                     trace: this.trace,
@@ -4919,7 +4950,9 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                     this.state.analysisMode === 'conversation'
                       ? m('div.ai-context-indicator', [
                           m('i.pf-icon', this.state.backendTraceId ? 'attachment' : 'chat'),
-                          this.state.backendTraceId
+                          this.state.referenceTraceId
+                            ? uiText('已附加基线与对比 Trace', 'Baseline and comparison traces attached')
+                            : this.state.backendTraceId
                             ? uiText('已附加当前 Trace 上下文', 'Current trace context attached')
                             : uiText('未附加 Trace', 'No trace attached'),
                         ])
@@ -4942,8 +4975,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                           ),
                         )
                       : null,
-                    runSupplementOpen ? null : this.renderSliceCard(),
-                    runSupplementOpen ? null : this.renderAreaCard(),
+                    runSupplementOpen || !this.canUsePageSelection() ? null : this.renderSliceCard(),
+                    runSupplementOpen || !this.canUsePageSelection() ? null : this.renderAreaCard(),
                     runSupplementOpen ? null : this.sourceFolder.render(this.state.input),
                     m('div.ai-input-wrapper', [
                       m('textarea#ai-input.ai-input', {
@@ -4954,6 +4987,12 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                         ),
                         'placeholder': runSupplementOpen
                           ? runSupplementComposerPlaceholder()
+                          : this.tracePairWorkspaceController.isUploading()
+                          ? uiText('正在上传 Trace…', 'Uploading trace…')
+                          : this.state.tracePairWorkspaceOpen && !this.state.referenceTraceId
+                          ? uiText('请先选择对比 Trace', 'Select a comparison trace first')
+                          : this.state.referenceTraceId && !aiDisabled
+                          ? uiText('比较两份 Trace，或指定只看其中一侧…', 'Compare both traces or ask about one side…')
                           : this.state.analysisMode === 'conversation'
                           ? hasBackendTrace
                             ? uiText(
@@ -8453,7 +8492,7 @@ Click ⚙️ to configure backend connection.`,
 
   /** Check if the user has an active Perfetto selection (area or slice). */
   private hasActiveSelection(): boolean {
-    if (!this.trace) return false;
+    if (!this.trace || !this.canUsePageSelection()) return false;
     const kind = this.trace.selection.selection.kind;
     return kind === 'area' || kind === 'track_event';
   }
@@ -8492,7 +8531,7 @@ Click ⚙️ to configure backend connection.`,
    * The selectionContext is auto-injected by handleChatMessage().
    */
   private buildCurrentSelectionAnalysisQuery(): string | null {
-    if (!this.trace) return null;
+    if (!this.trace || !this.canUsePageSelection()) return null;
     const sel = this.trace.selection.selection;
 
     if (sel.kind === 'area') {
@@ -9873,10 +9912,15 @@ Click ⚙️ to configure backend connection.`,
     };
   }
 
+  private canUsePageSelection(): boolean {
+    return !this.state.tracePairWorkspaceOpen &&
+      (!this.state.referenceTraceId || this.analysisTraces().traceId === this.state.backendTraceId);
+  }
+
   private async captureSelectionContext(
     message?: string,
   ): Promise<SelectionContext | null> {
-    if (!this.trace) return null;
+    if (!this.trace || !this.canUsePageSelection()) return null;
     const sel = this.trace.selection.selection;
 
     if (sel.kind === 'area') {
@@ -10253,11 +10297,11 @@ Click ⚙️ to configure backend connection.`,
     } catch {
       return Promise.reject(new ConversationRestoreInvalidatedError());
     }
-    const traceId = this.state.backendTraceId;
+    const traceKey = this.conversationTraceKey();
     const contextKey = analysisAuthorizationKey(this.state.analysisContext);
     if (authority !== this.conversationRestoreAuthority ||
         config.apiKey !== this.conversationRestoreCredential ||
-        traceId !== this.conversationRestoreTraceId ||
+        traceKey !== this.conversationRestoreTraceKey ||
         contextKey !== this.conversationRestoreContextKey) {
       invalidateConversationRestore(config.backendUrl);
       ++this.conversationRestoreOrdinal;
@@ -10268,7 +10312,7 @@ Click ⚙️ to configure backend connection.`,
       if (hadConversationStream) this.setLoadingState(false);
       this.conversationRestoreAuthority = authority;
       this.conversationRestoreCredential = config.apiKey;
-      this.conversationRestoreTraceId = traceId;
+      this.conversationRestoreTraceKey = traceKey;
       this.conversationRestoreContextKey = contextKey;
       this.conversationRestorePromise = undefined;
       this.conversationHistoryHydrated = false;
@@ -10286,11 +10330,17 @@ Click ⚙️ to configure backend connection.`,
     const isCurrent = () => ordinal === this.conversationRestoreOrdinal &&
       conversationAuthorityKey(this.state.settings.backendUrl) === authority &&
       this.state.settings.backendApiKey === config.apiKey &&
-      this.state.backendTraceId === traceId &&
+      this.conversationTraceKey() === traceKey &&
       analysisAuthorizationKey(this.state.analysisContext) === contextKey;
     const promise = restoreConversationStore(config, isCurrent).then(store => {
       if (!isCurrent()) throw new ConversationRestoreInvalidatedError();
       this.conversationHistoryHydrated = true;
+      if (store.sessionId && (store.referenceTraceId || this.analysisTraces().referenceTraceId) &&
+          JSON.stringify([store.traceId, store.referenceTraceId]) !== traceKey) {
+        // A different pair's stream, handoff and transcript belong to its own run.
+        this.pendingFullAnalysisHandoff = undefined;
+        return;
+      }
       const knownIds = new Set(this.state.messages.map(message => message.id));
       for (const message of store.messages) {
         if (knownIds.has(message.id)) continue;
@@ -10364,13 +10414,13 @@ Click ⚙️ to configure backend connection.`,
     this.conversationHistoryHydrated = true;
     this.conversationRestoreAuthority = conversationAuthorityKey(this.state.settings.backendUrl);
     this.conversationRestoreCredential = this.state.settings.backendApiKey;
-    this.conversationRestoreTraceId = this.state.backendTraceId;
+    this.conversationRestoreTraceKey = this.conversationTraceKey();
     this.conversationRestoreContextKey = analysisAuthorizationKey(this.state.analysisContext);
     this.conversationAbortController?.abort();
     this.conversationAbortController = undefined;
     this.getConversationStartQueue().reset();
     const store = loadConversationStoreForUpdate(this.state.settings.backendUrl);
-    saveConversationStore({...store, sessionId: undefined, conversationId: undefined, traceId: undefined});
+    saveConversationStore({...store, sessionId: undefined, conversationId: undefined, traceId: undefined, referenceTraceId: undefined});
     this.pendingFullAnalysisHandoff = undefined;
     const active = this.activeConversationRun;
     this.activeConversationRun = undefined;
@@ -10398,10 +10448,12 @@ Click ⚙️ to configure backend connection.`,
       apiKey: this.state.settings.backendApiKey,
     };
     const requestAuthority = conversationAuthorityKey(config.backendUrl);
+    const traceKey = this.conversationTraceKey();
     const contextKey = analysisAuthorizationKey(this.state.analysisContext);
     const requestIsCurrent = () => {
       try {
-        return conversationAuthorityKey(this.state.settings.backendUrl) === requestAuthority &&
+        return this.conversationTraceKey() === traceKey &&
+          conversationAuthorityKey(this.state.settings.backendUrl) === requestAuthority &&
           this.state.settings.backendApiKey === config.apiKey &&
           analysisAuthorizationKey(this.state.analysisContext) === contextKey;
       } catch {
@@ -10416,13 +10468,11 @@ Click ⚙️ to configure backend connection.`,
     }
     if (restoreOrdinal !== this.conversationRequestOrdinal || !requestIsCurrent()) return;
     let store = loadConversationStoreForUpdate(config.backendUrl);
-    if (
-      store.sessionId &&
-      conversationTraceContextChanged(
-        store.traceId,
-        this.state.backendTraceId ?? undefined,
-      )
-    ) {
+    const traces = this.analysisTraces();
+    if (store.sessionId && (
+      conversationTraceContextChanged(store.traceId, traces.traceId) ||
+      conversationTraceContextChanged(store.referenceTraceId, traces.referenceTraceId)
+    )) {
       this.resetConversationSession();
       this.addMessage({
         id: this.generateId(),
@@ -10462,7 +10512,7 @@ Click ⚙️ to configure backend connection.`,
     try {
       const receipt = await this.getConversationStartQueue().enqueue(config, {
         query: message,
-        traceId: this.state.backendTraceId ?? undefined,
+        ...traces,
         analysisContext: this.state.analysisContext,
         ...(selectionContext ? {selectionContext} : {}),
       });
@@ -10484,7 +10534,8 @@ Click ⚙️ to configure backend connection.`,
       saveConversationStore({
         ...store,
         sessionId: receipt.sessionId,
-        traceId: this.state.backendTraceId ?? undefined,
+        traceId: traces.traceId,
+        referenceTraceId: traces.referenceTraceId,
       });
       if (this.conversationStopRequestedFor === controller) {
         // Stop was pressed while the run was starting: send it now, as the stream is consumed.
@@ -10830,30 +10881,18 @@ Click ⚙️ to configure backend connection.`,
         );
       }
 
-      // Build request body, include sessionId for multi-turn dialogue
+      // Use the same ordered trace identities as conversation mode.
+      const {traceId, referenceTraceId, tracePairContext} = this.analysisTraces();
       const requestBody: Record<string, any> = {
         query: message,
-        traceId: this.state.backendTraceId,
+        traceId,
+        referenceTraceId,
         options: {
           analysisMode: analysisModeForTurn,
           ...this.analysisContextRequestOptions(),
+          tracePairContext,
         },
       };
-
-      const tracePairContext = this.buildTracePairContext();
-      if (tracePairContext) {
-        const baselinePane = tracePairContext.panes.find(
-          (pane) => pane.traceSide === 'current',
-        );
-        const referencePane = tracePairContext.panes.find(
-          (pane) => pane.traceSide === 'reference',
-        );
-        if (baselinePane && referencePane) {
-          requestBody.traceId = baselinePane.traceId;
-          requestBody.referenceTraceId = referencePane.traceId;
-          requestBody.options.tracePairContext = tracePairContext;
-        }
-      }
 
       // Include the current Perfetto area or track event selection in the request.
       const selectionContext = await this.captureSelectionContext(message);
@@ -14694,7 +14733,10 @@ Click ⚙️ to configure backend connection.`,
   }
 
   private isAnalysisInputLocked(): boolean {
-    return this.isAnalysisIdentityLocked() && !this.isConversationExecutionActive();
+    const workspace = this.tracePairWorkspaceController.getState();
+    return (workspace.open && (this.tracePairWorkspaceController.isUploading() ||
+      !workspace.currentTrace || !workspace.referenceTrace)) ||
+      (this.isAnalysisIdentityLocked() && !this.isConversationExecutionActive());
   }
 
   /** Unlocks only the textarea during a run; Stop and Redirect keep following the input lock. */

@@ -2,6 +2,7 @@
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 
+export const TRACE_PANE_STATUS = 'smartperfetto:trace-pane-status';
 export const WORKSPACE_TRACE_LAUNCH_ARG = 'smartperfettoWorkspaceTrace';
 export const WORKSPACE_TRACE_ID_ARG = 'smartperfettoWorkspaceTraceId';
 
