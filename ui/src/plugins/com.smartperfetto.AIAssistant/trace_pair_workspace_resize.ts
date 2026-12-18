@@ -18,7 +18,8 @@ export class TracePairWorkspaceResizeController {
 
   start(event: PointerEvent, controller: TracePairWorkspaceController): void {
     if (!event.isPrimary || event.button !== 0) return;
-    if (controller.getState().maximizedTraceSide) return;
+    const state = controller.getState();
+    if (state.maximizedTraceSide || state.minimizedTraceSides.size) return;
     const splitter = event.currentTarget;
     if (!(splitter instanceof HTMLElement)) return;
     const body = splitter.parentElement;

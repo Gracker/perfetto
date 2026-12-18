@@ -61,6 +61,20 @@ test('keeps heavy/light analysis stable through window operations and confirms s
       throw new Error('Dual Trace scenario did not initialize both traces');
     }
     await capture('00-dual-trace-ready.png');
+    const splitter = page.locator('.ai-trace-pair-splitter');
+    const firstPane = page.frameLocator('iframe.ai-trace-pair-frame').first();
+    const labelFraction = () => firstPane.locator('body').evaluate(body =>
+      parseFloat(getComputedStyle(body).getPropertyValue('--track-shell-width')) /
+        body.ownerDocument.documentElement.clientWidth,
+    );
+    await splitter.press('Home');
+    await expect(splitter).toHaveAttribute('aria-valuenow', '18');
+    await expect.poll(labelFraction).toBeLessThan(0.5);
+    await splitter.dblclick();
+    await expect(splitter).toHaveAttribute('aria-valuenow', '50');
+    await dragSplitterToPercent(page, 58);
+    await page.locator('section[data-trace-side="current"]').hover();
+    await scenario.expectFramesStable();
 
     const workspaceAssistant = page.locator('[data-trace-pair-assistant]');
     await expect(workspaceAssistant).toContainText('AI 助手');
@@ -328,9 +342,12 @@ test('keeps heavy/light analysis stable through window operations and confirms s
     await expect(page.locator('textarea#ai-input')).toBeEnabled();
     await expectTraceSelectors(page, false);
     await expect(workspaceExit).toBeEnabled();
-    await expect(workspaceExit).toHaveAttribute('title', '退出双 Trace 工作区');
+    await expect(workspaceExit).toHaveAttribute('title', '收起双窗，保留 AI 对比');
     await scenario.expectFramesStable();
     await capture('08-analysis-cancelled.png');
+    await workspaceExit.click();
+    await expect(page.locator('.ai-trace-pair-workspace')).not.toBeVisible();
+    await expect(page.locator('.ai-comparison-panes')).toBeVisible();
     expect(pageErrors).toEqual([]);
   } finally {
     responseGate.release();

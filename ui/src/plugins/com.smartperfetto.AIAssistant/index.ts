@@ -51,7 +51,7 @@ import {installTracePairFrameRedrawListener} from './trace_pair_workspace';
 import {getAIAssistantSurfacePolicy} from './ai_surface_policy';
 import {sessionManager} from './session_manager';
 import {setUiLanguagePreference, uiText} from './ui_language';
-import {ConversationPage} from './conversation_page';
+import {consumePairAssistantRequest, ConversationPage} from './conversation_page';
 import {PageAuthGate} from './page_auth_lifecycle';
 import {ProviderPanel} from './provider_panel';
 import {resolveAssistantOpenTarget} from './assistant_navigation';
@@ -313,6 +313,10 @@ export default class implements PerfettoPlugin {
       tracePairWorkspaceController,
       analysisBackendConnectionOwner?.connection,
     );
+    if (consumePairAssistantRequest(tracePairWorkspaceController)) {
+      switchFloatingMode('sidebar');
+      if (getFloatingState().sidebar.collapsed) toggleSidebarCollapsedWithTransientState();
+    }
     ctx.trash.defer(() => {
       unsubscribeTracePair();
       surfaceHandle.dispose();

@@ -157,6 +157,20 @@ function routeChange(route: Route, app?: AppImpl) {
 
 let activeWorkspaceTraceLaunchId: string | undefined;
 
+function trackWorkspaceViewer(leaseId: string | undefined): (() => void) | undefined {
+  if (!leaseId) return undefined;
+  const uploader = getBackendUploader();
+  const close = () => {
+    window.removeEventListener('pagehide', onHide);
+    uploader.closeViewer(leaseId);
+  };
+  const onHide = (event: PageTransitionEvent) => {
+    if (!event.persisted) close();
+  };
+  window.addEventListener('pagehide', onHide);
+  return close;
+}
+
 async function maybeOpenSmartPerfettoDualTracePane(
   app: AppImpl,
 ): Promise<boolean> {
@@ -182,6 +196,7 @@ async function maybeOpenSmartPerfettoDualTracePane(
       );
     }
   };
+  let closeViewer: (() => void) | undefined;
   try {
     const pane =
       typeof route.args.smartperfettoPane === 'string'
@@ -191,6 +206,7 @@ async function maybeOpenSmartPerfettoDualTracePane(
       traceId,
       `dual-trace:${pane}`,
     );
+    closeViewer = trackWorkspaceViewer(result.leaseId);
     if (!result.success || result.traceId !== traceId || !result.rpcTarget) {
       throw new Error(result.error ?? 'Backend did not return an RPC target');
     }
@@ -205,6 +221,7 @@ async function maybeOpenSmartPerfettoDualTracePane(
     await app.openTraceFromHttpRpc();
     notifyParent('ready');
   } catch (error) {
+    closeViewer?.();
     notifyParent('failed');
     reportError(error);
   }
@@ -223,11 +240,13 @@ async function maybeOpenSmartPerfettoWorkspaceTrace(
     return true;
   }
   activeWorkspaceTraceLaunchId = launch.traceId;
+  let closeViewer: (() => void) | undefined;
   try {
     const result = await getBackendUploader().openExistingTrace(
       launch.traceId,
       'workspace-main',
     );
+    closeViewer = trackWorkspaceViewer(result.leaseId);
     if (!result.success || !result.rpcTarget) {
       throw new Error(result.error ?? 'Backend did not return an RPC target');
     }
@@ -242,6 +261,7 @@ async function maybeOpenSmartPerfettoWorkspaceTrace(
     await app.openTraceFromHttpRpc();
   } catch (error) {
     activeWorkspaceTraceLaunchId = undefined;
+    closeViewer?.();
     reportError(error);
   }
   return true;

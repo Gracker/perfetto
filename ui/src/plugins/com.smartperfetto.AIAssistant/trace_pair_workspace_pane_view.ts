@@ -165,6 +165,7 @@ function renderTraceUploadControl(
 }
 
 interface PaneFrameAttrs {
+  controller: TracePairWorkspaceController;
   traceId: string;
   traceSide: TracePairTraceSide;
   src: string;
@@ -186,10 +187,14 @@ class PaneFrame implements m.ClassComponent<PaneFrameAttrs> {
     }, 15000);
   }
 
+  private connection?: ReturnType<TracePairWorkspaceController['trackFrame']>;
   private unsubscribe?: () => void;
 
   oncreate({dom, attrs}: m.VnodeDOM<PaneFrameAttrs>): void {
+    const connection = attrs.controller.trackFrame(attrs.traceSide, attrs.traceId);
+    this.connection = connection;
     this.offerRetry();
+    m.redraw();
     const onMessage = (event: MessageEvent) => {
       const frame = dom.querySelector('iframe');
       if (!frame || event.origin !== window.location.origin ||
@@ -199,6 +204,7 @@ class PaneFrame implements m.ClassComponent<PaneFrameAttrs> {
       if (status !== 'ready' && status !== 'failed') return;
       window.clearTimeout(this.retryTimer);
       this.status = status;
+      connection.set(status);
       m.redraw();
     };
     window.addEventListener('message', onMessage);
@@ -208,6 +214,7 @@ class PaneFrame implements m.ClassComponent<PaneFrameAttrs> {
   onremove(): void {
     window.clearTimeout(this.retryTimer);
     this.unsubscribe?.();
+    this.connection?.dispose();
   }
 
   view({attrs}: m.Vnode<PaneFrameAttrs>): m.Children {
@@ -228,6 +235,7 @@ class PaneFrame implements m.ClassComponent<PaneFrameAttrs> {
           type: 'button',
           onclick: () => {
             this.status = 'loading';
+            this.connection?.set('loading');
             this.offerRetry();
             this.attempt++;
           },
@@ -322,6 +330,7 @@ export function renderTracePairPane(
         ? m.fragment({}, [
             m(PaneFrame, {
               key: trace.id,
+              controller,
               src: frameUrl,
               title: `${title} ${trace.filename}`,
               traceId: trace.id,

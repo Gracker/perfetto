@@ -47,6 +47,19 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
   private readonly trash = new DisposableStack();
   private timelineBounds?: Rect2D;
   private pinnedTracksHeight: number | 'auto' = 'auto';
+  private preferredShellWidth = TRACK_SHELL_WIDTH;
+  private inSplitPane = false;
+
+  // A narrow split pane can be smaller than the default 250px track labels.
+  // Keep room for the canvas and restore the user's width as the pane grows.
+  private fitPaneLabels = () => {
+    if (window.innerWidth === 0) return;
+    const limit = Math.max(48, Math.floor(window.innerWidth * 0.45));
+    const width = Math.min(this.preferredShellWidth, limit);
+    if (TRACK_SHELL_WIDTH === width) return;
+    setTrackShellWidth(width);
+    raf.scheduleFullRedraw();
+  };
 
   view({attrs}: m.CVnode<TimelinePageAttrs>) {
     const {trace} = attrs;
@@ -87,8 +100,13 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
           MIN_TRACK_SHELL_WIDTH,
           Math.min(MAX_TRACK_SHELL_WIDTH, positionPx),
         );
-        setTrackShellWidth(clamped);
-        raf.scheduleFullRedraw();
+        this.preferredShellWidth = clamped;
+        if (this.inSplitPane) {
+          this.fitPaneLabels();
+        } else {
+          setTrackShellWidth(clamped);
+          raf.scheduleFullRedraw();
+        }
       },
     });
   }
@@ -167,6 +185,17 @@ export class TimelinePage implements m.ClassComponent<TimelinePageAttrs> {
 
   oncreate(vnode: m.VnodeDOM<TimelinePageAttrs>) {
     const {attrs, dom} = vnode;
+
+    const dual = AppImpl.instance.initialRouteArgs.smartperfettoDualTrace;
+    this.inSplitPane = window.parent !== window && (dual === true || dual === 'true');
+    if (this.inSplitPane) {
+      this.fitPaneLabels();
+      window.addEventListener('resize', this.fitPaneLabels);
+      this.trash.defer(() => {
+        window.removeEventListener('resize', this.fitPaneLabels);
+        setTrackShellWidth(this.preferredShellWidth);
+      });
+    }
 
     // Handles WASD keybindings to pan & zoom
     const panZoomHandler = new KeyboardNavigationHandler({

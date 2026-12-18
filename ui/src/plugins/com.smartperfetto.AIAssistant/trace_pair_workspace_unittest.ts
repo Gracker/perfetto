@@ -64,6 +64,13 @@ describe('TracePairWorkspace', () => {
     splitter?.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
 
     expect(controller.getState().splitPercent).toBe(52);
+    controller.toggleMinimized('current');
+    m.redraw.sync();
+    expect(splitter?.tabIndex).toBe(-1);
+    expect(splitter?.getAttribute('aria-disabled')).toBe('true');
+    splitter?.dispatchEvent(new KeyboardEvent('keydown', {key: 'End', bubbles: true}));
+    splitter?.dispatchEvent(new MouseEvent('dblclick', {bubbles: true}));
+    expect(controller.getState().splitPercent).toBe(52);
   });
 
   it('renders upload controls for empty panes and replacement controls for selected traces', () => {
@@ -156,7 +163,9 @@ describe('TracePairWorkspace', () => {
       }));
       m.redraw.sync();
     };
+    expect(controller.connectionHint()).toContain('Connecting');
     status(original, 'current', 'failed');
+    expect(controller.connectionHint()).toContain('Reconnect');
     root.querySelector<HTMLButtonElement>('.ai-trace-pair-overlay button')!.click();
     m.redraw.sync();
     const fresh = root.querySelector('iframe')!;
@@ -164,8 +173,25 @@ describe('TracePairWorkspace', () => {
     status(original, 'current', 'ready');
     status(fresh, 'other', 'ready');
     expect(root.querySelector('.ai-trace-pair-overlay')).not.toBeNull();
+    expect(controller.connectionHint()).toContain('Connecting');
     status(fresh, 'current', 'ready');
+    expect(controller.connectionHint()).toBeUndefined();
+    controller.toggleMinimized('current');
+    m.redraw.sync();
+    expect(controller.connectionHint()).toBeUndefined();
     expect(root.querySelector('.ai-trace-pair-overlay')).toBeNull();
+  });
+
+  it('keeps same-name labels distinct and does not alter file names', () => {
+    controller.selectTrace({pane: 'first', traceId: 'history-a'});
+    controller.selectTrace({pane: 'second', traceId: 'history-b'});
+    const first = controller.paneName('current');
+    const second = controller.paneName('reference');
+    expect(first).not.toBe(second);
+    expect(controller.getState().currentTrace?.filename).toBe('launch_light.pftrace');
+    controller.swapTraces();
+    expect(controller.paneName('reference')).toBe(first);
+    expect(controller.paneName('current')).toBe(second);
   });
 
   it('keeps both iframe nodes alive across layout-only changes', () => {

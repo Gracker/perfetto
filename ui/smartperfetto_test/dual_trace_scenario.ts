@@ -102,7 +102,6 @@ export class DualTraceScenario {
     await expect(aiStatusLocator(this.page)).toBeVisible({timeout: 120_000});
     await expect(this.page.locator('.ai-trace-pair-workspace')).toBeVisible();
     await waitForEmbeddedTraces(this.page);
-    await this.page.locator('[data-trace-pair-assistant]').click();
     await expect(this.page.locator('.ai-panel')).toBeVisible();
     expect(this.ledger.traceFileUrls).toEqual([]);
     expect(this.ledger.traceViewerAuthenticated.length).toBeGreaterThanOrEqual(2);

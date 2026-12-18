@@ -126,6 +126,16 @@ describe('BackendUploader request context', () => {
     expect(requestHeaders(0).get('X-Window-Id')).toBe('window-upload');
   });
 
+  it('retires a viewer in the same workspace and page on unload', () => {
+    fetchMock.mockResolvedValueOnce(new Response(null, {status: 204}));
+    new BackendUploader('http://backend', 'spak_test-secret').closeViewer('lease-viewer');
+    const [url, init] = ensureDefined(fetchMock.mock.calls[0]);
+    expect(String(url)).toContain('/traces/leases/lease-viewer/close-viewer');
+    expect(init).toMatchObject({method: 'POST', keepalive: true, credentials: 'include'});
+    expect(requestHeaders(0).get('X-Window-Id')).toBe('window-upload');
+    expect(requestHeaders(0).get('Authorization')).toBe('Bearer spak_test-secret');
+  });
+
   it('opens an existing trace through an isolated viewer lease', async () => {
     fetchMock.mockResolvedValueOnce(
       jsonResponse({

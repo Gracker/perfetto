@@ -15,11 +15,20 @@
 import {
   isTrustedOrigin,
   parsePostedTrace,
+  postMessageHandler,
   type PostedBufferTrace,
   type PostedStreamTrace,
 } from './post_message_handler';
 
 describe('postMessageHandler', () => {
+  test('ignores a late message from an already removed pane', () => {
+    const event = new MessageEvent('message', {
+      data: {type: 'smartperfetto:trace-pane-status', status: 'ready'},
+      source: null,
+    });
+    expect(() => postMessageHandler(event)).not.toThrow();
+  });
+
   test('test local storage preserves Web Storage named-property semantics', () => {
     window.localStorage['namedPropertyProbe'] = 'value';
     expect(window.localStorage.getItem('namedPropertyProbe')).toBe('value');
