@@ -61,6 +61,18 @@ test('keeps heavy/light analysis stable through window operations and confirms s
       throw new Error('Dual Trace scenario did not initialize both traces');
     }
     await capture('00-dual-trace-ready.png');
+    const splitter = page.locator('.ai-trace-pair-splitter');
+    const firstPane = page.frameLocator('iframe.ai-trace-pair-frame').first();
+    const labelFraction = () => firstPane.locator('body').evaluate(body =>
+      parseFloat(getComputedStyle(body).getPropertyValue('--track-shell-width')) /
+        body.ownerDocument.documentElement.clientWidth,
+    );
+    await splitter.press('Home');
+    await expect(splitter).toHaveAttribute('aria-valuenow', '18');
+    await expect.poll(labelFraction).toBeLessThan(0.5);
+    await splitter.dblclick();
+    await expect(splitter).toHaveAttribute('aria-valuenow', '50');
+    await scenario.expectFramesStable();
 
     const workspaceAssistant = page.locator('[data-trace-pair-assistant]');
     await expect(workspaceAssistant).toContainText('AI 助手');
