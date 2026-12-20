@@ -11,6 +11,7 @@ import type {
   TracePairWorkspaceController,
 } from './trace_pair_workspace_state';
 import {formatWorkspaceTraceCatalogMeta} from './workspace_trace_catalog';
+import {eventSourceForFrame} from './trace_pair_event_source';
 import {uiText} from './ui_language';
 
 function getPaneSlot(
@@ -191,7 +192,10 @@ class PaneFrame implements m.ClassComponent<PaneFrameAttrs> {
   private unsubscribe?: () => void;
 
   oncreate({dom, attrs}: m.VnodeDOM<PaneFrameAttrs>): void {
-    const connection = attrs.controller.trackFrame(attrs.traceSide, attrs.traceId);
+    const connection = attrs.controller.trackFrame(attrs.traceSide, attrs.traceId, () => {
+      const frame = dom.querySelector('iframe');
+      return frame ? eventSourceForFrame(frame) : undefined;
+    });
     this.connection = connection;
     this.offerRetry();
     m.redraw();
@@ -329,7 +333,7 @@ export function renderTracePairPane(
       frameUrl && trace
         ? m.fragment({}, [
             m(PaneFrame, {
-              key: trace.id,
+              key: JSON.stringify([state.scope?.key, state.scope?.backendUrl, trace.id]),
               controller,
               src: frameUrl,
               title: `${title} ${trace.filename}`,

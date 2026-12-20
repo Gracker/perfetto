@@ -22,6 +22,7 @@ export interface TracePairWorkspaceAttrs {
 export class TracePairWorkspace
   implements m.ClassComponent<TracePairWorkspaceAttrs>
 {
+  private showDiff = false;
   private unsubscribe?: () => void;
   private readonly frameRedraw = new TracePairFrameRedrawCoordinator();
   private readonly resize = new TracePairWorkspaceResizeController(() =>
@@ -29,7 +30,10 @@ export class TracePairWorkspace
   );
 
   oncreate({attrs}: m.VnodeDOM<TracePairWorkspaceAttrs>): void {
-    this.unsubscribe = attrs.controller.subscribe(() => m.redraw());
+    this.unsubscribe = attrs.controller.subscribe(() => {
+      if (!attrs.controller.getState().open) this.showDiff = false;
+      m.redraw();
+    });
     this.frameRedraw.start(
       getTracePairLayoutSignature(attrs.controller.getState()),
     );
@@ -54,6 +58,10 @@ export class TracePairWorkspace
       this.resize.isResizing(),
       (event) => this.resize.start(event, attrs.controller),
       attrs.onAssistant,
+      this.showDiff,
+      () => {
+        this.showDiff = !this.showDiff;
+      },
     );
   }
 }

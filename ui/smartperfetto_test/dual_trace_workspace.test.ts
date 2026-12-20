@@ -61,6 +61,38 @@ test('keeps heavy/light analysis stable through window operations and confirms s
       throw new Error('Dual Trace scenario did not initialize both traces');
     }
     await capture('00-dual-trace-ready.png');
+    await test.step('locate the longest wait on each independent timeline', async () => {
+      const toggle = page.locator('[data-trace-pair-diff]');
+      await toggle.click();
+      const panel = page.locator('.pf-event-diff');
+      await panel.getByRole('searchbox').fill('wait');
+      const event = page.getByRole('button', {name: 'wait', exact: true});
+      const row = panel.getByRole('row').filter({has: event});
+      await expect(row).toContainText('+2060.124 ms');
+      await event.click();
+      // These are the two fixture-local longest slices, in nanoseconds.
+      await expect.poll(() =>
+        page.locator('iframe.ai-trace-pair-frame').evaluateAll((frames) =>
+          frames.map((frame) => {
+            if (!(frame instanceof HTMLIFrameElement) || !frame.contentWindow) {
+              throw new Error('Missing trace viewer');
+            }
+            const app = Reflect.get(frame.contentWindow, 'app');
+            const selected = app.trace.selection.selection;
+            return [selected.kind, String(selected.ts), String(selected.dur)];
+          }),
+        ),
+      ).toEqual([
+        ['track_event', '564168129872136', '8039011'],
+        ['track_event', '40920800378802', '1047717407'],
+      ]);
+      await panel.getByRole('combobox', {name: '比较指标'}).selectOption('calls');
+      await expect(row).toContainText('-535');
+      await capture('00-dual-event-diff.png');
+      await toggle.click();
+      await expect(panel).toHaveCount(0);
+      await scenario.expectFramesStable();
+    });
     const splitter = page.locator('.ai-trace-pair-splitter');
     const firstPane = page.frameLocator('iframe.ai-trace-pair-frame').first();
     const labelFraction = () => firstPane.locator('body').evaluate(body =>

@@ -47,6 +47,7 @@ import {
 import {getDefaultSmartPerfettoBackendUrl} from '../../core/smartperfetto_backend_url';
 import {isSmartPerfettoOidcMode} from '../../core/smartperfetto_auth';
 import {TracePairWorkspaceController} from './trace_pair_workspace_state';
+import {installTracePairEventSource} from './trace_pair_event_source';
 import {installTracePairFrameRedrawListener} from './trace_pair_workspace';
 import {getAIAssistantSurfacePolicy} from './ai_surface_policy';
 import {sessionManager} from './session_manager';
@@ -208,7 +209,10 @@ export default class implements PerfettoPlugin {
     if (surfacePolicy.installFrameRedrawBridge) {
       ctx.trash.defer(installTracePairFrameRedrawListener(ctx.raf));
     }
-    if (!surfacePolicy.setupAssistantOwner) return;
+    if (!surfacePolicy.setupAssistantOwner) {
+      installTracePairEventSource(ctx);
+      return;
+    }
     // Reset shared state to prevent cross-trace leakage (Codex #5).
     resetAISharedState();
     // Reset timeline note tracking so old trace IDs don't leak into the new
