@@ -11,6 +11,7 @@ import {
 } from './ai_transient_state';
 import type {TracePairLayout} from './types';
 import type {TracePairWorkspaceController} from './trace_pair_workspace_state';
+import {TracePairEventPanel} from './trace_pair_event_panel';
 import {renderTracePairPane} from './trace_pair_workspace_pane_view';
 import {uiOutputLanguage, uiText} from './ui_language';
 
@@ -101,11 +102,18 @@ export function renderTracePairWorkspace(
   resizing: boolean,
   startResize: (event: PointerEvent) => void,
   onAssistant?: () => void,
+  showDiff = false,
+  toggleDiff?: () => void,
 ): m.Children {
   const state = controller.getState();
   if (!state.open || !state.scope) return null;
   const floatingState = getFloatingState();
   const connectionHint = controller.connectionHint();
+  const current = controller.eventSource('current');
+  const reference = controller.eventSource('reference');
+  const paired = current && reference && current.traceId !== reference.traceId;
+  const expanded = Boolean(showDiff && paired);
+  const diffLabel = uiText('事件差异', 'Event diff');
   const assistantExpanded =
     floatingState.mode === 'sidebar' && !floatingState.sidebar.collapsed;
   const workspaceClass = [
@@ -173,6 +181,20 @@ export function renderTracePairWorkspace(
           },
           [m('i.pf-icon', 'smart_toy'), uiText('AI 助手', 'AI Assistant')],
         ),
+        m('button.ai-trace-pair-tool-btn', {
+          'type': 'button',
+          'class': expanded ? 'active' : '',
+          'disabled': !paired || (!expanded && controller.isUploading()),
+          'aria-label': diffLabel,
+          'aria-expanded': String(expanded),
+          'data-trace-pair-diff': '',
+          'title': paired ? diffLabel : connectionHint ?? (
+            state.currentTrace && state.referenceTrace
+              ? uiText('当前视图无法读取事件，请重新连接', 'Events unavailable. Reconnect the viewers.')
+              : uiText('请先连接两份 Trace', 'Connect both traces first')
+          ),
+          'onclick': toggleDiff,
+        }, [m('i.pf-icon', 'difference'), diffLabel]),
         ...LAYOUT_BUTTONS.map((button) =>
           renderLayoutButton(controller, button),
         ),
@@ -215,17 +237,25 @@ export function renderTracePairWorkspace(
         ),
       ]),
     ]),
-    m(
-      'div.ai-trace-pair-body',
-      {
-        class: bodyClass,
-        style: `--ai-trace-pair-split: ${state.splitPercent}%;`,
-      },
-      [
-        renderTracePairPane(controller, 'current'),
-        renderSplitter(controller, startResize),
-        renderTracePairPane(controller, 'reference'),
-      ],
-    ),
+    m('.ai-trace-pair-content', {class: 'layout-' + state.layout}, [
+      m(
+        'div.ai-trace-pair-body',
+        {
+          class: bodyClass,
+          style: `--ai-trace-pair-split: ${state.splitPercent}%;`,
+        },
+        [
+          renderTracePairPane(controller, 'current'),
+          renderSplitter(controller, startResize),
+          renderTracePairPane(controller, 'reference'),
+        ],
+      ),
+      m.fragment({}, showDiff && paired && current && reference ? [
+        m(TracePairEventPanel, {
+          key: JSON.stringify([state.scope.key, state.scope.backendUrl, current.instance, reference.instance]),
+          controller, current, reference, close: toggleDiff,
+        }),
+      ] : []),
+    ]),
   ]);
 }

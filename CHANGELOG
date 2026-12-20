@@ -1,5 +1,7 @@
 Unreleased:
   UI:
+    * Compare named events in two SmartPerfetto traces and jump to the
+      longest occurrence in each timeline or inspect their direct children.
     * Keep earlier SmartPerfetto AI chats when starting a new chat and
       allow reading local trace history while the analysis backend is offline.
     * Open SmartPerfetto's model provider settings from the home page without

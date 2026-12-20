@@ -2,6 +2,7 @@
 // Copyright (C) 2024-2026 Gracker (Chris)
 // This file is part of SmartPerfetto. See LICENSE for details.
 
+import type {TracePairEventSource} from './trace_pair_event_source';
 import {uiText} from './ui_language';
 import type {TracePairLayout, TracePairTraceSide} from './types';
 import type {WorkspaceTraceCatalogItem} from './workspace_trace_catalog';
@@ -13,6 +14,7 @@ import {
   type SelectTraceForPaneInput,
   type TracePairPaneSlot,
   type TracePairPaneUploadState,
+  type TracePairWorkspaceScope,
   type TracePairWorkspaceState,
   type TracePairWorkspaceTrace,
 } from './trace_pair_workspace_state_model';
@@ -51,10 +53,37 @@ export class TracePairWorkspaceController {
   private readonly frames = new Map<TracePairTraceSide, {
     traceId: string;
     status: 'loading' | 'ready' | 'failed';
+    scope?: TracePairWorkspaceScope;
+    source: () => TracePairEventSource | undefined;
   }>();
 
-  trackFrame(side: TracePairTraceSide, traceId: string) {
-    const frame = {traceId, status: 'loading' as 'loading' | 'ready' | 'failed'};
+  eventSource(side: TracePairTraceSide): TracePairEventSource | undefined {
+    const frame = this.frames.get(side);
+    const trace = side === 'current' ? this.state.currentTrace : this.state.referenceTrace;
+    if (
+      !this.state.open ||
+      frame?.status !== 'ready' ||
+      frame.traceId !== trace?.id ||
+      frame.scope?.key !== this.state.scope?.key ||
+      frame.scope?.backendUrl !== this.state.scope?.backendUrl
+    ) {
+      return undefined;
+    }
+    const source = frame.source();
+    return source?.traceId === frame.traceId ? source : undefined;
+  }
+
+  trackFrame(
+    side: TracePairTraceSide,
+    traceId: string,
+    source: () => TracePairEventSource | undefined,
+  ) {
+    const frame = {
+      traceId,
+      source,
+      scope: this.state.scope ?? undefined,
+      status: 'loading' as 'loading' | 'ready' | 'failed',
+    };
     this.frames.set(side, frame);
     return {
       set: (status: typeof frame.status) => { frame.status = status; },
