@@ -1,5 +1,7 @@
 Unreleased:
   UI:
+    * Keep Scan and Import buttons visible when importing local AI settings
+      from SmartPerfetto's home page.
     * Compare named events in two SmartPerfetto traces and jump to the
       longest occurrence in each timeline or inspect their direct children.
     * Keep earlier SmartPerfetto AI chats when starting a new chat and
