@@ -94,6 +94,57 @@ test('opens workspace Providers without a trace and preserves the conversation d
   await expect(draft).toHaveValue('Keep this unsent question.');
 });
 
+test('connects a ChatGPT plan, selects an authorized model and signs out', async ({page, context}) => {
+  await page.addInitScript(() => {
+    window.__SMARTPERFETTO_CONFIG__ = {backendUrl: location.origin, oidcEnabled: false};
+    localStorage.setItem('smartperfetto-ai-settings', JSON.stringify({uiLanguage: 'en'}));
+  });
+  let selected: string | undefined;
+  let signedOut = false;
+  let proof: string | undefined;
+  await context.route('https://auth.openai.com/**', route => route.fulfill({body: 'Test authorization'}));
+  await page.route('**/api/**', async route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname;
+    if (path.includes('/providers/chatgpt/')) {
+      const action = path.split('/').pop();
+      const headers = await req.allHeaders();
+      if (action === 'login') proof = headers['x-smartperfetto-plan'];
+      expect(proof).toBeTruthy();
+      expect(headers['x-smartperfetto-plan']).toEqual(proof);
+      if (action === 'login') {
+        return route.fulfill({json: {success: true, attempt: 'a', url: 'https://auth.openai.com/api/accounts/authorize'}});
+      }
+      if (action === 'status') {
+        expect(req.postDataJSON().attempt).toBe('a');
+        return route.fulfill({json: {success: true, models: ['model-a', 'model-b']}});
+      }
+      if (action === 'connect') {
+        selected = req.postDataJSON().model;
+      } else if (action === 'logout') {
+        signedOut = true;
+      } else {
+        throw new Error('Unexpected plan request');
+      }
+      return route.fulfill({json: {success: true, revoked: true}});
+    }
+    const providers = selected ? [{id: 'plan', type: 'openai', name: 'ChatGPT', isActive: true, chatGptPlan: true,
+      chatGptSignedOut: signedOut, models: {primary: selected, light: selected}, connection: {agentRuntime: 'pi-agent-core'}}] : [];
+    await route.fulfill({json: {success: true, chatGptAvailable: true, providers, templates: []}});
+  });
+  await page.goto('/#!/assistant');
+  await page.getByRole('button', {name: 'Providers', exact: true}).click();
+  const dialog = page.getByRole('dialog', {name: 'Providers'});
+  await dialog.getByRole('button', {name: 'Continue with ChatGPT'}).click();
+  await dialog.getByRole('combobox', {name: 'ChatGPT model'}).selectOption('model-b');
+  await dialog.getByRole('button', {name: 'Use this model'}).click();
+  await expect(dialog.getByText('Using ChatGPT plan', {exact: true})).toBeVisible();
+  expect(selected).toBe('model-b');
+  await dialog.getByRole('button', {name: 'Sign out'}).click();
+  await expect(dialog.getByText('Signed out', {exact: true})).toBeVisible();
+  await expect(dialog.getByRole('button', {name: 'Continue with ChatGPT'})).toBeEnabled();
+});
+
 test('trace chat history survives New Chat and reopening offline', async ({page}, testInfo) => {
   await page.addInitScript(() => {
     window.__SMARTPERFETTO_CONFIG__ = {backendUrl: location.origin, oidcEnabled: false};

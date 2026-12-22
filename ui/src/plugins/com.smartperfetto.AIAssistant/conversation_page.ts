@@ -3,6 +3,7 @@
 // This file is part of SmartPerfetto. See LICENSE for details.
 
 import m from 'mithril';
+import {ChatGptUsage} from './chatgpt_plan';
 import {assistantWorkPhaseText, renderAssistantWorkDetails} from './assistant_work';
 import {AssistantWorkOverview} from './assistant_work_overview';
 import type {ConversationContextRequest, ConversationStatusResponse} from './generated/data_contract.types';
@@ -387,6 +388,9 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
         onChange: (selection: AnalysisContextSelection) => this.applySelection(selection),
         ...this.sourceFolder.contextControlAttrs(),
       })),
+      attrs.onOpenProviders && !isSmartPerfettoOidcMode() && m(ChatGptUsage, {
+        backendUrl: this.settings.backendUrl, apiKey: this.settings.backendApiKey,
+      }),
       m('footer.ai-conversation-page-composer', [
         m('textarea', {
           'aria-label': uiText('问题', 'Question'),
