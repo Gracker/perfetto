@@ -45,7 +45,8 @@ export const MANAGEMENT_STYLES = {
   primary: {
     background: 'var(--chat-primary)',
     borderColor: 'var(--chat-primary)',
-    color: 'white',
+    // The canvas color keeps small labels above 4.5:1 on both primary fills.
+    color: 'var(--chat-bg)',
   },
   list: {
     display: 'grid',

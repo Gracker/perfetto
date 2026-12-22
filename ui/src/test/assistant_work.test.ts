@@ -55,6 +55,10 @@ test('opens workspace Providers without a trace and preserves the conversation d
     expect(request.method()).toBe('GET');
     const path = new URL(request.url()).pathname;
     providerReads.push(path);
+    if (path.endsWith('/local-import/capability')) {
+      await route.fulfill({json: {available: true, sources: [{tool: 'codex', path: 'config.toml'}]}});
+      return;
+    }
     await route.fulfill({json: {success: true, providers: [], templates: []}});
   });
   await page.goto('/');
@@ -77,6 +81,15 @@ test('opens workspace Providers without a trace and preserves the conversation d
   await draft.fill('Keep this unsent question.');
   await page.getByRole('button', {name: 'Providers', exact: true}).click();
   await expect(dialog).toBeVisible();
+  const localImport = dialog.getByRole('button', {name: 'Import from local AI tools'});
+  await localImport.click();
+  const scan = dialog.getByRole('button', {name: 'Scan', exact: true});
+  await expect(scan).toBeEnabled();
+  // A visible DOM node can still be white text on a transparent background.
+  const fill = await localImport.evaluate((el) => getComputedStyle(el).backgroundColor);
+  await expect(scan).toHaveCSS('background-color', fill);
+  await expect(scan).not.toHaveCSS('color', fill);
+  await dialog.getByRole('button', {name: 'Cancel', exact: true}).click();
   await dialog.getByRole('button', {name: 'Close Modal'}).click();
   await expect(draft).toHaveValue('Keep this unsent question.');
 });

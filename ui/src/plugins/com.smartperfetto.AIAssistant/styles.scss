@@ -257,11 +257,13 @@
 }
 
 // ----------------------------------------------------------------------------
-// Theme tokens: the portal is mounted inside Perfetto's ThemeProvider.
+// Standalone dialogs (e.g. Providers before loading a trace) are mounted
+// inside Perfetto's ThemeProvider but outside the assistant panel.
 // Inherit the application's actual theme, including explicit user overrides.
 // ----------------------------------------------------------------------------
 
-.ai-panel {
+.ai-panel,
+.ai-providers-dialog {
   --chat-bg: var(--pf-color-background);
   --chat-bg-secondary: var(--pf-color-background-secondary);
   --chat-bg-tertiary: var(--pf-color-background-tertiary);
