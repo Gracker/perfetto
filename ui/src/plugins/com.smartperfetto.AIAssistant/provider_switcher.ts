@@ -13,6 +13,7 @@ import {
   buildHeaders,
   apiUrl,
 } from './provider_types';
+import {usageLink} from './chatgpt_plan';
 import {renderProviderIcon} from './provider_icons';
 import {getTokens, STYLES as getStyles} from './provider_styles';
 import {isAIAnalysisIdentityLocked} from './ai_shared_state';
@@ -351,9 +352,10 @@ export class ProviderQuickSwitcher
                 textOverflow: 'ellipsis',
               },
             },
-            active?.name || uiText('系统默认', 'System Default'),
+            active?.chatGptPlan ? (active.chatGptSignedOut ? uiText('ChatGPT 已退出', 'ChatGPT signed out') : uiText('ChatGPT 套餐', 'ChatGPT plan'))
+              : active?.name || uiText('系统默认', 'System Default'),
           ),
-          active
+          active && !active.chatGptPlan
             ? m(
                 'span',
                 {
@@ -374,6 +376,7 @@ export class ProviderQuickSwitcher
         ],
       ),
 
+      active?.chatGptPlan && usageLink(),
       this.open ? this.renderDropdown(vnode) : null,
 
       this.toastMessage ? this.renderToast() : null,

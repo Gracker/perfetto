@@ -22,6 +22,7 @@ import {
 } from './provider_types';
 import {renderProviderIcon} from './provider_icons';
 import {getTokens, STYLES as getStyles} from './provider_styles';
+import {ChatGptPlan} from './chatgpt_plan';
 import {ProviderForm} from './provider_form';
 import {
   createProviderCatalogEventSource,
@@ -71,6 +72,8 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
   private onProviderSelectionChange?: () => void;
   private localImport: LocalAiImportCapability | null = null;
   private localImportOpen = false;
+  private chatGptAvailable = false;
+  private connectionVersion = 0;
 
   oninit(vnode: m.Vnode<ProviderPanelAttrs>) {
     this.backendUrl = vnode.attrs.backendUrl;
@@ -96,6 +99,8 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
       vnode.attrs.backendUrl !== this.backendUrl ||
       vnode.attrs.apiKey !== this.apiKey
     ) {
+      this.connectionVersion++;
+      this.chatGptAvailable = false;
       this.backendUrl = vnode.attrs.backendUrl;
       this.apiKey = vnode.attrs.apiKey;
       this.loadData();
@@ -135,6 +140,7 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
   }
 
   private async loadData() {
+    const version = this.connectionVersion;
     this.loading = true;
     this.error = null;
     m.redraw();
@@ -169,6 +175,8 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
       const providersData = await providersRes.json();
       const templatesData = await templatesRes.json();
 
+      if (version !== this.connectionVersion) return;
+      this.chatGptAvailable = providersData.chatGptAvailable === true;
       this.providers = providersData.providers || [];
       this.storeUnreadable = providerStoreUnreadable(providersData);
       this.templates = templatesData.templates || [];
@@ -340,6 +348,9 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
         error: result.error,
         modelVerified: result.modelVerified,
       };
+      if (!result.success && this.providers.find(p => p.id === id)?.chatGptPlan) {
+        void this.loadData();
+      }
       this.healthMap.set(
         id,
         this.isVerifiedTestSuccess(this.testResult) ? 'passed' : 'failed',
@@ -492,7 +503,8 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
   private renderList(): m.Children {
     const t = getTokens();
     const s = getStyles(t);
-    const hasActive = this.providers.some((p) => p.isActive);
+    const hasActive = this.providers.some((p) => p.isActive && !p.chatGptPlan);
+    const plan = this.providers.find(p => p.chatGptPlan);
     const addButtonAttrs = {
       style: this.storeUnreadable
         ? {...s.addBtn, opacity: 0.5, cursor: 'not-allowed'}
@@ -600,6 +612,19 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
             },
           },
           [
+            this.chatGptAvailable && !this.storeUnreadable && m('div', m(ChatGptPlan, {
+              key: this.connectionVersion + '-' + (plan?.id ?? 'new'),
+              provider: plan, backendUrl: this.backendUrl, apiKey: this.apiKey, disabled: this.isAiDisabled(),
+              onActivate: (id: string) => void this.activateProvider(id),
+              onTest: (id: string) => void this.testConnection(id),
+              onChange: (message: string) => {
+                this.success = message;
+                this.testResult = null;
+                this.onProviderSelectionChange?.();
+                this.publishProviderCatalogChanged('updated');
+                void this.loadData();
+              },
+            })),
             this.loading
               ? m('div', {style: s.loadingState}, [
                   m('span', '⏳'),
@@ -686,7 +711,7 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
       {style: {display: 'flex', flexDirection: 'column' as const, gap: '6px'}},
       [
         this.renderEnvFallbackItem(t, noActiveProvider),
-        ...this.providers.map((p) => this.renderListItem(p, t)),
+        ...this.providers.filter(p => !p.chatGptPlan || !this.chatGptAvailable).map((p) => this.renderListItem(p, t)),
       ],
     );
   }
@@ -1220,7 +1245,10 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
       message = `⚠️ Connected (${this.testResult.latencyMs}ms) — ${this.testResult.error || 'Primary model was not verified'}`;
     } else {
       const verified = this.testResult.modelVerified ? ', model verified' : '';
-      message = `✅ Connection successful (${this.testResult.latencyMs}ms${verified})`;
+      message = text(
+        `连接成功（${this.testResult.latencyMs} 毫秒${verified ? '，模型已验证' : ''}）`,
+        `✅ Connection successful (${this.testResult.latencyMs}ms${verified})`,
+      );
     }
 
     return m('div', {style}, m('span', message));
@@ -1230,7 +1258,7 @@ export class ProviderPanel implements m.ClassComponent<ProviderPanelAttrs> {
     const t = getTokens();
     const s = getStyles(t);
 
-    if (!this.providers.some((p) => p.isActive)) return null;
+    if (!this.providers.some((p) => p.isActive && !p.chatGptPlan)) return null;
 
     return m(
       'div',

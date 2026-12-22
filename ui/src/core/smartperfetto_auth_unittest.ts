@@ -90,6 +90,27 @@ describe('SmartPerfetto browser authentication', () => {
     );
   });
 
+  it('binds plan requests to the local browser and exact backend origin', async () => {
+    window.__SMARTPERFETTO_CONFIG__ = {oidcEnabled: false};
+    const base = 'http://127.0.0.1:17886';
+    const key = 'smartperfetto-plan-browser:' + base;
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response('{}'));
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      await smartPerfettoFetch(base + '/api/providers/chatgpt/login', {method: 'POST'});
+      const proof = localStorage.getItem(key);
+      expect(proof).toBeTruthy();
+      await smartPerfettoFetch(base + '/api/agent/conversation', {method: 'POST'});
+      await smartPerfettoFetch('http://127.0.0.1:17888/api/agent/conversation');
+      await smartPerfettoFetch('https://example.org/api/agent/conversation');
+      const headers = fetchMock.mock.calls.map(call => new Headers(call[1]?.headers).get('X-SmartPerfetto-Plan'));
+      expect(headers).toEqual([proof, proof, null, null]);
+      expect(fetchMock.mock.calls[1]?.[1]?.redirect).toBe('error');
+    } finally {
+      localStorage.removeItem(key);
+    }
+  });
+
   it('does not change credential handling when OIDC is disabled', () => {
     window.__SMARTPERFETTO_CONFIG__ = {oidcEnabled: false};
     const original = {method: 'POST'} as const;

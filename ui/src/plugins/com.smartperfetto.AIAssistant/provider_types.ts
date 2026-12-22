@@ -88,6 +88,8 @@ export interface ProviderTuning {
 }
 
 export interface ProviderConfig {
+  chatGptPlan?: true;
+  chatGptSignedOut?: boolean;
   id: string;
   name: string;
   category: ProviderCategory;

@@ -169,11 +169,37 @@ function scheduleAuthReload(): void {
   window.setTimeout(() => window.location.reload(), 0);
 }
 
+// A browser-local proof for personal plan requests, separate from OpenAI
+// credentials. Never forward it to a different backend, redirects or OIDC.
+function withLocalPlanProof(input: RequestInfo | URL, init: RequestInit): RequestInit {
+  if (isSmartPerfettoOidcMode() || typeof window === 'undefined') return init;
+  const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, window.location.href);
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) ||
+    !url.pathname.startsWith('/api/')) return init;
+  const login = url.pathname.endsWith('/providers/chatgpt/login');
+  let proof: string | null;
+  try {
+    const key = 'smartperfetto-plan-browser:' + url.origin;
+    proof = localStorage.getItem(key);
+    if (login && !proof) {
+      proof = crypto.randomUUID();
+      localStorage.setItem(key, proof);
+    }
+  } catch {
+    if (login) throw new Error('Local storage is unavailable');
+    return init;
+  }
+  if (!proof) return init;
+  const headers = new Headers(init.headers);
+  headers.set('X-SmartPerfetto-Plan', proof);
+  return {...init, headers, redirect: 'error'};
+}
+
 export async function smartPerfettoFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
-  const authenticatedInit = withSmartPerfettoAuth(init);
+  const authenticatedInit = withLocalPlanProof(input, withSmartPerfettoAuth(init));
   const response = await fetch(input, authenticatedInit);
   return handleSmartPerfettoAuthResponse(response);
 }

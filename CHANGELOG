@@ -1,5 +1,7 @@
 Unreleased:
   UI:
+    * Connect an eligible ChatGPT plan to the local SmartPerfetto assistant,
+      choose an available model and manage plan usage.
     * Keep Scan and Import buttons visible when importing local AI settings
       from SmartPerfetto's home page.
     * Compare named events in two SmartPerfetto traces and jump to the
