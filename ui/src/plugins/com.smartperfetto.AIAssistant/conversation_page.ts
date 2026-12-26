@@ -342,8 +342,12 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
         'onupdate': ({dom}) => {
           if (!this.followThread) return;
           const thread = dom as HTMLElement;
-          thread.scrollTop = this.store.messages.length ? thread.scrollHeight : 0;
           this.followThread = false;
+          // Mithril runs the thread hook before the messages' Markdown hooks.
+          // Measure once those hooks have populated tables and code blocks.
+          queueMicrotask(() => {
+            thread.scrollTop = this.store.messages.length ? thread.scrollHeight : 0;
+          });
         },
       },
         this.store.messages.length > 0

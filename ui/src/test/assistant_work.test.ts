@@ -224,7 +224,12 @@ test('trace chat history survives New Chat and reopening offline', async ({page}
 });
 
 /** Browser interaction fixtures; backend authorization is tested by HTTP suites. */
-async function openActiveConversation(page: Page, language: 'zh-CN' | 'en', active = true) {
+async function openActiveConversation(
+  page: Page,
+  language: 'zh-CN' | 'en',
+  active = true,
+  history = [{role: 'user', content: 'Explain the next investigation step.'}],
+) {
   const viewport = page.viewportSize();
   if (viewport && viewport.width < 768) await page.setViewportSize({...viewport, width: 1440});
   const mutations: string[] = [];
@@ -299,7 +304,7 @@ async function openActiveConversation(page: Page, language: 'zh-CN' | 'en', acti
           status: 'accepted', appliesTo: 'next_user_turn', durability: 'process_memory'}};
     } else if (path.endsWith('/conversation/browser-conversation')) {
       body = {success: true, sessionId: 'browser-conversation', status: active ? 'running' : 'completed',
-        history: [{role: 'user', content: 'Explain the next investigation step.'}],
+        history,
         historyOmittedMessages: 0, traceContext: {kind: 'none'}, ...(active ? {activeRunId: 'browser-run'} : {}),
         sourceSelection: {codeAwareMode: 'off', codebaseIds: [], knowledgeSourceIds: []}};
     } else {
@@ -319,6 +324,21 @@ async function openActiveConversation(page: Page, language: 'zh-CN' | 'en', acti
   }
   return {mutations, pendingStreams, startInputs};
 }
+
+test('restored Markdown scrolls to the last turn and respects reading earlier turns', async ({page}) => {
+  const history = Array.from({length: 10}, (_, i) => [
+    {role: 'user', content: 'Question ' + i},
+    {role: 'assistant', content: 'Answer ' + i + '\n\n| Thread | Duration |\n| --- | --- |\n| main | 12 ms |'},
+  ]).flat();
+  await openActiveConversation(page, 'en', false, history);
+  const thread = page.locator('.ai-conversation-page-thread');
+  await expect(thread.locator('table')).toHaveCount(10);
+  await expect(thread.locator('table').last()).toBeInViewport({ratio: 1});
+  await thread.evaluate(el => { el.scrollTop = 40; });
+  await page.locator('.ai-conversation-page-composer textarea').fill('Follow up');
+  await expect(page.locator('.ai-conversation-page-send')).toBeEnabled();
+  expect(await thread.evaluate(el => el.scrollTop)).toBe(40);
+});
 
 test('work overview distinguishes an exact result from ambiguous session history', async ({page}) => {
   const {mutations} = await openActiveConversation(page, 'en');
