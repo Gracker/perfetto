@@ -117,7 +117,7 @@ export class SceneNavigationBar implements m.ClassComponent<SceneNavigationBarAt
               m('i.pf-icon.spinning', 'sync'),
               uiText(' 检测中...', ' Detecting...'),
             ])
-          : m('span.scene-nav-count', uiText(`${scenes.length} 个场景`, `${scenes.length} scenes`)),
+          : scenes.length > 0 && m('span.scene-nav-count', uiText(`${scenes.length} 个场景`, `${scenes.length} scenes`)),
       ]),
 
       m(
@@ -138,9 +138,7 @@ export class SceneNavigationBar implements m.ClassComponent<SceneNavigationBarAt
                 title: uiText('下一个场景', 'Next scene'),
               }, m('i.pf-icon', 'chevron_right')),
             ])
-          : isLoading
-            ? m('div.scene-nav-empty', uiText('正在检测操作场景...', 'Detecting interaction scenes...'))
-            : m('div.scene-nav-empty', uiText('未检测到场景', 'No scenes detected')),
+          : !isLoading && m('div.scene-nav-empty', uiText('未检测到场景', 'No scenes detected')),
       ),
 
       onRefresh

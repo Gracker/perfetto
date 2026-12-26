@@ -3076,7 +3076,13 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
 
   private handleAnalysisModeMenuDocumentKeydown(event: KeyboardEvent): void {
     if (event.key !== 'Escape') return;
-    this.closeAnalysisModeMenu();
+    if (this.closeAnalysisModeMenu()) this.focusAnalysisModeTrigger(event.target);
+  }
+
+  private focusAnalysisModeTrigger(target: EventTarget | null): void {
+    if (!(target instanceof Element)) return;
+    target.closest('.ai-analysis-mode-selector')
+      ?.querySelector<HTMLButtonElement>('.ai-mode-trigger')?.focus();
   }
 
   private renderHeaderActions(
@@ -3730,6 +3736,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
               : null,
             m('span.ai-status-dot', {
               class: isConnected ? 'connected' : 'disconnected',
+              title: providerLabel,
             }),
             m('span.ai-status-text', providerLabel),
             aiDisabled
@@ -4887,6 +4894,11 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                                     : null,
                                 ])
                               : null,
+
+                            msg.flowTag === 'welcome' && sortedMessages.length === 1 &&
+                              hasBackendTrace && !composerDisabled && !this.state.isLoading &&
+                              !aiDisabled && !this.state.input &&
+                              this.renderQuestionSuggestions(),
                           ],
                         );
                       });
@@ -5134,7 +5146,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                                 {
                                   'class': composerDisabled ? 'disabled' : '',
                                   'onclick': () => this.sendMessage(),
-                                  'disabled': composerDisabled,
+                                  'disabled': composerDisabled || !this.state.input.trim(),
                                   'title': uiText(
                                     '发送（Enter）',
                                     'Send (Enter)',
@@ -5148,6 +5160,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                     ]),
                     m(
                       'div.ai-input-hint',
+                      {class: !runSupplementOpen && !aiDisabled ? 'ai-input-hint--keys' : ''},
                       runSupplementOpen
                         ? runSupplementComposerHint(this.state.input)
                         : aiDisabled
@@ -5181,6 +5194,30 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
         ), // End of ai-content-wrapper
       ],
     );
+  }
+
+  /** Only fill the draft. Slash commands remain in the explicit quick menu. */
+  private renderQuestionSuggestions(): m.Children {
+    const presets = this.state.referenceTraceId
+      ? COMPARISON_PRESET_QUESTIONS
+      : PRESET_QUESTIONS;
+    return m('.ai-question-suggestions', presets
+      .filter((preset) => !preset.question.startsWith('/'))
+      .map((preset) => {
+        const question = uiText(preset.question, preset.questionEn);
+        return m('button[type=button]', {
+          title: question,
+          onclick: () => {
+            if (this.state.input || this.state.isLoading) return;
+            this.state.input = question;
+            this.state.historyIndex = -1;
+            document.getElementById('ai-input')?.focus();
+          },
+        }, [
+          m('i.pf-icon', {'aria-hidden': 'true'}, preset.icon),
+          uiText(preset.label, preset.labelEn),
+        ]);
+      }));
   }
 
   /** Render the preset question buttons inside the input bar controls. */
@@ -6703,7 +6740,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     const modes = [
       {
         id: 'conversation',
-        icon: '💬',
+        icon: 'chat_bubble',
         label: uiText('对话', 'Chat'),
         title: uiText(
           '先讲现象或问概念，需要线索时再追问。',
@@ -6712,7 +6749,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       },
       {
         id: 'fast',
-        icon: '⚡',
+        icon: 'bolt',
         label: uiText('快速', 'Fast'),
         title: uiText(
           '用较少步骤查一个事实，例如进程名。',
@@ -6721,7 +6758,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       },
       {
         id: 'full',
-        icon: '🔍',
+        icon: 'manage_search',
         label: uiText('完整', 'Full'),
         title: uiText(
           '有明确现象时，深入追查启动慢或卡顿的原因。',
@@ -6730,7 +6767,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       },
       {
         id: 'auto',
-        icon: '🤖',
+        icon: 'auto_awesome',
         label: uiText('智能', 'Auto'),
         title: uiText(
           '拿不准要查多深时，由系统按问题选择分析预算。',
@@ -6752,7 +6789,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
           },
         },
         [
-          m('span.ai-mode-trigger-icon', currentMode.icon),
+          m('i.pf-icon.ai-mode-trigger-icon', {'aria-hidden': 'true'}, currentMode.icon),
           m('span', currentMode.label),
           m('i.pf-icon', 'keyboard_arrow_down'),
         ],
@@ -6774,18 +6811,19 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                     e.preventDefault();
                     e.stopPropagation();
                     if (!disabled) {
+                      this.focusAnalysisModeTrigger(e.currentTarget);
                       this.state.showAnalysisModeMenu = false;
                       this.onAnalysisModeChange(mode.id);
                     }
                   },
                 },
                 [
-                  m('span.ai-mode-menu-icon', mode.icon),
+                  m('i.pf-icon.ai-mode-menu-icon', {'aria-hidden': 'true'}, mode.icon),
                   m('span.ai-mode-menu-copy', [
                     m('span.ai-mode-menu-label', mode.label),
                     m('small', mode.title),
                   ]),
-                  active ? m('i.pf-icon', 'check') : null,
+                  active ? m('i.pf-icon', {'aria-hidden': 'true'}, 'check') : null,
                 ],
               );
             }),
@@ -13904,7 +13942,7 @@ Click ⚙️ to configure backend connection.`,
         ? uiText('当前对话', 'Current chat')
         : session.summary ||
           (firstUserMessage
-            ? firstUserMessage.content.slice(0, 30)
+            ? firstUserMessage.content
             : uiText('新对话', 'New chat'));
 
       return m(
@@ -13916,27 +13954,22 @@ Click ⚙️ to configure backend connection.`,
           ]
             .filter(Boolean)
             .join(' '),
-          onclick: () => {
-            if (isCurrent || this.loadSession(session.sessionId, {fromHistory: true})) {
-              this.state.showSessionSidebar = false;
-            }
-          },
-          title: isCurrent ? uiText('当前对话', 'Current chat') : summary,
         },
         [
-          m('div.ai-session-sidebar-item-indicator', isCurrent ? '●' : '○'),
-          m('div.ai-session-sidebar-item-content', [
-            m(
-              'div.ai-session-sidebar-item-summary',
-              summary + (!isCurrent && summary.length >= 30 ? '...' : ''),
-            ),
-            m('div.ai-session-sidebar-item-meta', [
-              m(
-                'span',
-                uiText(`${messageCount} 条`, `${messageCount} messages`),
-              ),
-              m('span', '·'),
-              m('span', lastActive),
+          m('button.ai-session-sidebar-item-content', {
+            disabled: !isCurrent && this.isAnalysisIdentityLocked(),
+            title: summary,
+            onclick: () => {
+              if (isCurrent || this.loadSession(session.sessionId, {fromHistory: true})) {
+                this.state.showSessionSidebar = false;
+              }
+            },
+          }, [
+            m('span.ai-session-sidebar-item-summary', summary),
+            m('span.ai-session-sidebar-item-meta', [
+              uiText(`${messageCount} 条`, `${messageCount} messages`),
+              ' · ',
+              lastActive,
             ]),
           ]),
           // 删除按钮（只对历史 session 显示）
@@ -14000,7 +14033,7 @@ Click ⚙️ to configure backend connection.`,
           onclick: () => this.startFreshChat('new'),
           title: uiText('新建对话', 'New chat'),
         },
-        [m('i.pf-icon', 'add')],
+        [m('i.pf-icon', {'aria-hidden': 'true'}, 'add'), uiText('新建对话', 'New chat')],
       ),
     ]);
   }

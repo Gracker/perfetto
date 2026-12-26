@@ -44,6 +44,23 @@ for (const profile of ['fresh', 'returning'] as const) {
   });
 }
 
+test('quick start opens an editable AI draft without covering the search field', async ({page}) => {
+  await page.setViewportSize({width: 760, height: 610});
+  await page.goto('/');
+  const search = await page.locator('.pf-omnibox').boundingBox();
+  const entry = await page.locator('.pf-topbar__ai-entry').boundingBox();
+  expect(search!.x + search!.width).toBeLessThanOrEqual(entry!.x);
+  await page.getByRole('button', {name: 'AI conversation', exact: true}).press('Enter');
+  const question = page.locator('.ai-conversation-page-examples button').first();
+  const text = await question.textContent();
+  await question.click();
+  const input = page.locator('.ai-conversation-page-composer textarea');
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(text!);
+  await expect(page.locator('.ai-conversation-page-send')).toBeInViewport({ratio: 1});
+  await expect(page.locator('.ai-conversation-page-message')).toHaveCount(0);
+});
+
 test('opens workspace Providers without a trace and preserves the conversation draft', async ({page}) => {
   await page.addInitScript(() => {
     window.__SMARTPERFETTO_CONFIG__ = {backendUrl: location.origin, oidcEnabled: false};
@@ -359,6 +376,7 @@ for (const language of ['zh-CN', 'en'] as const) {
       const overflow = await page.locator('.ai-conversation-page').evaluate((element) =>
         element.scrollWidth > element.clientWidth + 1);
       expect(overflow).toBe(false);
+      await expect(page.locator('.ai-conversation-page-send')).toBeInViewport({ratio: 1});
       await page.screenshot({path: test.info().outputPath(`controls-${language}-${width}.png`), fullPage: true});
     });
   }

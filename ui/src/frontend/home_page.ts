@@ -26,7 +26,7 @@ import {Button, ButtonVariant} from '../widgets/button';
 import {Intent} from '../widgets/common';
 import {HotkeyGlyphs, Keycap} from '../widgets/hotkey_glyphs';
 import {Switch} from '../widgets/switch';
-import {assetSrc} from '../base/assets';
+import {AI_ASSISTANT_OPEN_COMMAND} from './topbar';
 import {Stack} from '../widgets/stack';
 import {MiddleEllipsis} from '../widgets/middle_ellipsis';
 import {Icons} from '../base/semantic_icons';
@@ -54,11 +54,40 @@ export class HomePage implements m.ClassComponent {
       '.pf-home-page',
       m(
         '.pf-home-page__center',
-        m(
-          '.pf-home-page__title',
-          m(`img.logo[src=${assetSrc('assets/logo-3d.png')}]`),
-          'Perfetto',
-        ),
+        m('header.pf-home-page__title', [
+          m('h1', 'SmartPerfetto'),
+          m('p', 'Android trace analysis'),
+          m(
+            'svg',
+            {
+              'viewBox': '0 0 320 108',
+              'aria-hidden': 'true',
+              'fill': 'none',
+              'stroke-linecap': 'round',
+              'stroke-width': 7,
+            },
+            [
+              m('path', {
+                stroke: '#77a9ff',
+                d: 'M8 27h36m13 0h90m12 0h20m12 0h74m12 0h40',
+              }),
+              m('path', {
+                stroke: '#50d5c4',
+                d: 'M32 41h80m14 0h21m44 0h33m11 0h30M57 55h45m89 0h15',
+              }),
+              m('path', {
+                stroke: '#ffbd71',
+                d: 'M5 73h67m13 0h43m13 0h114m12 0h48M148 87h19m12 0h60',
+              }),
+              m('path', {
+                'stroke': '#fff',
+                'stroke-width': 1,
+                'd': 'M214 10v88',
+              }),
+              m('circle', {fill: '#fff', cx: 214, cy: 10, r: 3}),
+            ],
+          ),
+        ]),
         m(Hints),
         m(ChannelSelect),
       ),
@@ -74,18 +103,11 @@ class ChannelSelect implements m.ClassComponent {
       : ['stable', 'canary'];
 
     return m(
-      `.pf-channel-select`,
-      {
-        className: classNames(
-          showAutopush && 'pf-channel-select--with-autopush',
-        ),
-      },
-      m(
-        '.pf-channel-select__text',
-        'Feeling adventurous? Try our bleeding edge Canary version.',
-      ),
+      '.pf-channel-select',
+      m('.pf-channel-select__text', 'UI channel'),
       m(
         'fieldset.pf-channel-select__switch',
+        {'aria-label': 'UI channel'},
         ...channels.map((channel) => {
           const checked = getNextChannel() === channel ? '[checked=true]' : '';
           return [
@@ -97,7 +119,6 @@ class ChannelSelect implements m.ClassComponent {
             m(`label[for=chan_${channel}]`, channel),
           ];
         }),
-        m('.pf-channel-select__pill'),
       ),
       m(
         '.pf-channel-select__reload-hint',
@@ -168,45 +189,41 @@ class Hints implements m.ClassComponent {
 
     return m(
       '.pf-home-page__hints',
-      // Getting started section with Open/Record buttons
-      m(
-        '.pf-home-page__section',
-        m('.pf-home-page__section-title', 'Quick start'),
+      m('nav.pf-home-page__actions', {'aria-label': 'Quick start'}, [
         m(
-          '.pf-home-page__section-content',
-          m(
-            Stack,
-            m(
-              '.pf-home-page__item',
-              {
-                onclick: () => {
-                  AppImpl.instance.commands.runCommand(
-                    'dev.perfetto.OpenTrace',
-                  );
-                },
-              },
-              m(Icon, {icon: 'folder_open', className: 'pf-left-icon'}),
-              m(
-                '.pf-home-page__item-info',
-                m('.pf-home-page__item-title', 'Open trace'),
-              ),
-            ),
-            m(
-              '.pf-home-page__item',
-              {
-                onclick: () => {
-                  Router.navigate('#!/record');
-                },
-              },
-              m(Icon, {icon: 'fiber_smart_record', className: 'pf-left-icon'}),
-              m(
-                '.pf-home-page__item-info',
-                m('.pf-home-page__item-title', 'Record new trace'),
-              ),
-            ),
-          ),
+          'button',
+          {
+            onclick: () =>
+              AppImpl.instance.commands.runCommand('dev.perfetto.OpenTrace'),
+          },
+          [
+            m(Icon, {'icon': 'folder_open', 'aria-hidden': 'true'}),
+            'Open trace',
+          ],
         ),
-      ),
+        m(
+          'button',
+          {
+            onclick: () => Router.navigate('#!/record'),
+          },
+          [
+            m(Icon, {'icon': 'fiber_smart_record', 'aria-hidden': 'true'}),
+            'Record new trace',
+          ],
+        ),
+        AppImpl.instance.commands.hasCommand(AI_ASSISTANT_OPEN_COMMAND) &&
+          m(
+            'button',
+            {
+              onclick: () =>
+                AppImpl.instance.commands.runCommand(AI_ASSISTANT_OPEN_COMMAND),
+            },
+            [
+              m(Icon, {'icon': 'auto_awesome', 'aria-hidden': 'true'}),
+              'AI conversation',
+            ],
+          ),
+      ]),
       m(RecentTraces),
       // Keyboard shortcuts section
       m(
@@ -308,27 +325,20 @@ function RecentTraces(): m.Component {
             recentTraces.map((trace) => {
               return m(
                 '.pf-home-page__item',
-                {
-                  onclick: () => {
-                    Router.navigate(`#!/?local_cache_key=${trace.uuid}`);
-                  },
-                },
-                m(Icon, {icon: 'description', className: 'pf-left-icon'}),
-                m(
-                  '.pf-home-page__item-info',
+                m('a', {href: `#!/?local_cache_key=${trace.uuid}`}, [
+                  m(Icon, {icon: 'description'}),
                   m(MiddleEllipsis, {
                     text: trace.title,
                     endChars: 16,
                     className: 'pf-home-page__item-title',
                   }),
-                  m(
-                    '.pf-home-page__item-details',
-                    trace.sizeBytes !== undefined &&
+                  trace.sizeBytes !== undefined &&
+                    m(
+                      'span.pf-home-page__item-details',
                       formatBytesSi(trace.sizeBytes),
-                  ),
-                ),
+                    ),
+                ]),
                 m(Button, {
-                  className: 'pf-visible-on-hover',
                   icon: 'close',
                   variant: ButtonVariant.Minimal,
                   title: 'Remove from cache',
