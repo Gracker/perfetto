@@ -81,14 +81,20 @@ function messageId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+const renderedContent = new WeakMap<HTMLElement, string>();
+
 function renderMessageContent(message: StoredConversationMessage): m.Vnode {
-  return m('div.ai-conversation-page-message-content', {
-    oncreate: ({dom}) => {
-      (dom as HTMLElement).innerHTML = formatMessage(conversationMessageContent(message));
-    },
-    onupdate: ({dom}) => {
-      (dom as HTMLElement).innerHTML = formatMessage(conversationMessageContent(message));
-    },
+  const content = conversationMessageContent(message);
+  const render = ({dom}: m.VnodeDOM) => {
+    const element = dom as HTMLElement;
+    if (renderedContent.get(element) === content) return;
+    element.innerHTML = formatMessage(content);
+    renderedContent.set(element, content);
+  };
+  return m('div.ai-conversation-page-message-content.ai-message-content', {
+    // Preserve selection and table scroll position while typing a follow-up.
+    oncreate: render,
+    onupdate: render,
   });
 }
 
@@ -166,6 +172,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
   );
   private input = '';
   private composer?: HTMLTextAreaElement;
+  private followThread = true;
   private restoringQuestion?: {query: string; ordinal: number};
   /** Only an explicit, reauthorized work-item open may retain an attached Trace on send. */
   private explicitContinuationSessionId?: string;
@@ -278,14 +285,13 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
     const pendingHandoff = [...this.store.messages].reverse().find(
       (message) => message.fullHandoff,
     )?.fullHandoff;
-    return m('main.ai-conversation-page', [
-      m(TracePairWorkspace, {
-        controller: this.tracePairWorkspaceController,
-        onAssistant: () => this.launchTracePairAnalysis(attrs.app),
-      }),
+    const body = m('div.ai-conversation-page-body', [
       m('header.ai-conversation-page-header', [
         m('div', [
-          m('h1', uiText('AI 对话', 'AI Conversation')),
+          m('h1', [
+            m('i.pf-icon', {'aria-hidden': 'true'}, 'auto_awesome'),
+            uiText('AI 对话', 'AI Conversation'),
+          ]),
           m('p', this.nextTraceId && this.store.referenceTraceId
             ? uiText('此对话已附加两份 Trace。', 'This conversation has two attached traces.')
             : this.nextTraceId ? uiText('此对话已附加 Trace。', 'This conversation has an attached trace.')
@@ -300,7 +306,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
         m('div.ai-conversation-page-header-actions', [
           attrs.onOpenProviders && m('button[type=button]', {
             onclick: attrs.onOpenProviders,
-          }, uiText('模型提供商', 'Providers')),
+          }, [m('i.pf-icon', {'aria-hidden': 'true'}, 'tune'), uiText('模型提供商', 'Providers')]),
           m('button', {
             'data-open-zero-trace-pair': '',
             'disabled': isSmartPerfettoOidcMode(),
@@ -311,10 +317,10 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
                   'OIDC Viewer uses page-local traces and does not support backend dual uploads',
                 )
               : uiText('选择或上传两份 Trace', 'Select or upload two traces'),
-          }, uiText('双 Trace', 'Dual Trace')),
+          }, [m('i.pf-icon', {'aria-hidden': 'true'}, 'compare_arrows'), uiText('双 Trace', 'Dual Trace')]),
           m('button', {
             onclick: () => void this.startNewConversation(),
-          }, uiText('新对话', 'New conversation')),
+          }, [m('i.pf-icon', {'aria-hidden': 'true'}, 'add'), uiText('新对话', 'New conversation')]),
         ]),
       ]),
       m(AssistantWorkOverview, {
@@ -327,15 +333,26 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
             loadAnalysisContext(this.settings.backendUrl, workAuthority.context))),
         onContinue: (sessionId: string, signal: AbortSignal) => this.continueWorkConversation(sessionId, signal),
       }),
-      m('section.ai-conversation-page-thread',
+      m('section.ai-conversation-page-thread', {
+        'role': 'log',
+        'onbeforeupdate': (_, previous) => {
+          const thread = previous.dom as HTMLElement;
+          this.followThread ||= thread.scrollHeight - thread.scrollTop - thread.clientHeight < 4;
+        },
+        'onupdate': ({dom}) => {
+          if (!this.followThread) return;
+          const thread = dom as HTMLElement;
+          thread.scrollTop = this.store.messages.length ? thread.scrollHeight : 0;
+          this.followThread = false;
+        },
+      },
         this.store.messages.length > 0
-          ? [
-              ...this.store.messages.map((message) => renderThreadMessage(message)),
-            ]
+          ? this.store.messages.map(renderThreadMessage)
           : m('div.ai-conversation-page-empty', [
+              m('i.pf-icon', {'aria-hidden': 'true'}, 'query_stats'),
               m('h2', uiText('你想排查什么现象？', 'What would you like to investigate?')),
               m('p', uiText(
-                '可以直接描述现象，不用先选模式。需要从录制中深入查因时，可在时间线的 AI 助手里选「完整」。',
+                '直接描述现象即可。要深入分析录制，请在时间线的 AI 助手里选「完整」。',
                 'Describe the symptom to start. For a detailed investigation of a recording, choose Full in the timeline’s AI Assistant.',
               )),
               !this.input && !this.activeReceipt && m('.ai-conversation-page-examples', (
@@ -380,6 +397,13 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
       this.controlNotice ? m('div.ai-conversation-control-notice', {role: 'status'}, this.controlNotice) : null,
       this.controlError ? m('div.ai-conversation-page-error', {role: 'alert'}, this.controlError) : null,
       this.error ? m('div.ai-conversation-page-error', this.error) : null,
+    ]);
+    return m('main.ai-conversation-page', [
+      m(TracePairWorkspace, {
+        controller: this.tracePairWorkspaceController,
+        onAssistant: () => this.launchTracePairAnalysis(attrs.app),
+      }),
+      body,
       this.sourceFolder.render(this.input),
       m('div.ai-conversation-page-context', m(AnalysisContextControl, {
         ...this.catalogIdentity(),
@@ -653,6 +677,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
     invalidateConversationRestore(this.settings.backendUrl);
     this.startQueue.reset({persist: false});
     this.resetControls();
+    this.followThread = true;
     this.store = next;
     this.explicitContinuationSessionId = next.sessionId;
     this.restoreContextKey = sourceKey;
@@ -736,6 +761,7 @@ export class ConversationPage implements m.ClassComponent<ConversationPageAttrs>
     );
     if (this.input === submitted) this.input = '';
     this.error = '';
+    this.followThread = true;
     this.store = appendConversationMessage(this.settings.backendUrl, {
       id: messageId('user'),
       role: 'user',

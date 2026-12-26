@@ -988,6 +988,36 @@ describe('AIPanel selection display cards', () => {
 });
 
 describe('AIPanel analysis mode menu', () => {
+  it('fills a suggestion without sending or overwriting an existing draft', () => {
+    const panel = new AIPanel() as any;
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    m.render(root, [m('textarea#ai-input'), panel.renderQuestionSuggestions()]);
+    const suggestion = root.querySelector<HTMLButtonElement>('.ai-question-suggestions button')!;
+    suggestion.click();
+    expect(panel.state.input).toBe(suggestion.title);
+    expect(panel.state.messages).toHaveLength(0);
+    expect(document.activeElement).toBe(root.querySelector('textarea'));
+    panel.state.input = 'draft';
+    suggestion.click();
+    expect(panel.state.input).toBe('draft');
+    m.render(root, null);
+  });
+
+  it('returns focus to the trigger after selecting a mode with the keyboard', () => {
+    const panel = new AIPanel() as any;
+    const root = document.createElement('div');
+    document.body.appendChild(root);
+    panel.state.showAnalysisModeMenu = true;
+    m.render(root, panel.renderAnalysisModeSelector());
+    const selected = root.querySelector<HTMLButtonElement>('[aria-pressed="true"]')!;
+    selected.focus();
+    selected.click();
+    expect(document.activeElement).toBe(root.querySelector('.ai-mode-trigger'));
+    expect(panel.state.showAnalysisModeMenu).toBe(false);
+    m.render(root, null);
+  });
+
   afterEach(() => {
     document.body.innerHTML = '';
   });

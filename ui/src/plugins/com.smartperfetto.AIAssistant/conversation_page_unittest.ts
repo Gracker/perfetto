@@ -125,6 +125,29 @@ afterEach(() => {
 });
 
 describe('ConversationPage OIDC lifecycle', () => {
+  it('renders new messages while preserving the reader’s position above the latest answer', () => {
+    const page = new ConversationPage() as any;
+    page.store.messages = [{id: 'first', role: 'user', content: 'Question', timestamp: 1}];
+    const thread = renderPage(page).querySelector<HTMLElement>('.ai-conversation-page-thread')!;
+    Object.defineProperties(thread, {
+      scrollHeight: {value: 600},
+      clientHeight: {value: 200},
+    });
+    renderPage(page);
+    thread.scrollTop = 40;
+    const question = thread.querySelector('.ai-conversation-page-message-content')!.firstChild;
+    expect(question).not.toBeNull();
+    page.store.messages.push({id: 'second', role: 'assistant', content: 'New answer', timestamp: 2});
+    renderPage(page);
+    expect(renderedMessages()).toEqual(['Question', 'New answer']);
+    expect(thread.scrollTop).toBe(40);
+    expect(thread.querySelector('.ai-conversation-page-message-content')!.firstChild).toBe(question);
+    thread.scrollTop = 400;
+    page.store.messages.push({id: 'third', role: 'assistant', content: 'More', timestamp: 3});
+    renderPage(page);
+    expect(thread.scrollTop).toBe(600);
+  });
+
   it('offers editable first questions without sending, changing modes or overwriting a draft', () => {
     const page = new ConversationPage() as any;
     const send = vi.spyOn(page, 'send');
@@ -905,7 +928,8 @@ describe('ConversationPage work overview continuation', () => {
   it.each(['owner', 'source'])('invalidates a captured overview authority before redraw on %s change', async (change) => {
     const page = createPage(); await page.ensureConversationRestored();
     const tree = page.view({attrs: {app: {} as App}});
-    const overview = tree.children.find((child: any) => child.tag === AssistantWorkOverview);
+    const body = tree.children.find((child: any) => child?.attrs?.className === 'ai-conversation-page-body');
+    const overview = body.children.find((child: any) => child?.tag === AssistantWorkOverview);
     expect(overview.attrs.isCurrent()).toBe(true);
     if (change === 'owner') installOidcSession('user-b');
     else saveAnalysisContext('http://backend', getSmartPerfettoRequestContext(), {

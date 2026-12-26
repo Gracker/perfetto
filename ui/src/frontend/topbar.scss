@@ -16,6 +16,8 @@
 
 .pf-topbar {
   grid-area: topbar;
+  container: topbar / inline-size;
+  min-width: 0;
   position: relative;
   z-index: 3;
   overflow: visible;
@@ -54,23 +56,22 @@
   }
 
   &__ai-entry {
-    min-width: 112px;
-    height: 34px;
-    padding: 0 16px;
-    border: 1px solid color-mix(in srgb, var(--pf-color-primary) 35%, transparent);
-    border-radius: 19px;
-    background: var(--pf-color-background);
-    color: var(--pf-color-primary);
-    font-weight: 700;
-    font-size: var(--pf-font-size-m);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 7px;
+    background: var(--pf-color-primary);
+    color: var(--pf-color-text-on-primary);
+    font: 500 13px var(--pf-font);
     cursor: pointer;
-    line-height: 1;
-    box-shadow: 0 1px 4px rgba(61, 86, 136, 0.16);
 
-    &:hover {
-      background: color-mix(in srgb, var(--pf-color-primary) 10%, var(--pf-color-background));
-      border-color: var(--pf-color-primary);
-    }
+    i { font-size: 16px; }
+    &:hover { filter: brightness(1.1); }
+    &:focus-visible { outline: 2px solid var(--pf-color-primary); outline-offset: 2px; }
   }
 
   &__error-popup {
@@ -82,8 +83,9 @@
 
 .pf-omnibox {
   @include transition(0.25s);
-  width: 90%;
+  width: max(0px, 100% - 380px);
   max-width: 600px;
+  min-width: 0;
   display: grid;
   grid-template-areas: "icon input stepthrough";
   grid-template-columns: 34px auto max-content;
@@ -113,6 +115,7 @@
 
   input {
     grid-area: input;
+    min-width: 0;
     border: 0;
     padding: 0 10px;
     font-size: var(--pf-font-size-xl);
@@ -275,4 +278,18 @@
       gap: 4px;
     }
   }
+}
+
+@container topbar (max-width: 940px) {
+  .pf-omnibox:not(.pf-omnibox--query-mode) {
+    margin-inline: 48px auto;
+    width: calc(100% - 260px);
+  }
+}
+
+@container topbar (max-width: 640px) {
+  .pf-topbar__ai-entry { width: 32px; padding: 0; }
+  .pf-topbar__ai-entry span { display: none; }
+  .pf-topbar__right { right: 48px; }
+  .pf-omnibox:not(.pf-omnibox--query-mode) { width: calc(100% - 175px); }
 }

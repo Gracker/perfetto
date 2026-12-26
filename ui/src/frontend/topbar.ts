@@ -28,7 +28,8 @@ import {Omnibox} from './omnibox';
 import {OWNER_ATTRIBUTE} from '../base/owner_attribute';
 import {CORE_OWNER} from '../core/ownership';
 
-const AI_ASSISTANT_OPEN_COMMAND = 'com.smartperfetto.AIAssistant.OpenPanel';
+export const AI_ASSISTANT_OPEN_COMMAND =
+  'com.smartperfetto.AIAssistant.OpenPanel';
 
 class TraceErrorIcon implements m.ClassComponent<TraceImplAttrs> {
   private tracePopupErrorDismissed = false;
@@ -137,14 +138,16 @@ export class Topbar implements m.ClassComponent<TopbarAttrs> {
       m(
         'button.pf-topbar__ai-entry',
         {
-          title: '打开 AI Assistant',
-          onclick: (e: MouseEvent) => {
+          'title': 'AI Assistant',
+          'aria-label': 'AI Assistant',
+          'onclick': (e: MouseEvent) => {
             e.preventDefault();
             e.stopPropagation();
             commands.runCommand(AI_ASSISTANT_OPEN_COMMAND);
           },
         },
-        'AI Assistant',
+        m('i.pf-icon', {'aria-hidden': 'true'}, 'auto_awesome'),
+        m('span', 'AI Assistant'),
       ),
     );
   }
