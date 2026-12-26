@@ -125,7 +125,7 @@ afterEach(() => {
 });
 
 describe('ConversationPage OIDC lifecycle', () => {
-  it('renders new messages while preserving the reader’s position above the latest answer', () => {
+  it('renders new messages while preserving the reader’s position above the latest answer', async () => {
     const page = new ConversationPage() as any;
     page.store.messages = [{id: 'first', role: 'user', content: 'Question', timestamp: 1}];
     const thread = renderPage(page).querySelector<HTMLElement>('.ai-conversation-page-thread')!;
@@ -134,17 +134,20 @@ describe('ConversationPage OIDC lifecycle', () => {
       clientHeight: {value: 200},
     });
     renderPage(page);
+    await Promise.resolve();
     thread.scrollTop = 40;
     const question = thread.querySelector('.ai-conversation-page-message-content')!.firstChild;
     expect(question).not.toBeNull();
     page.store.messages.push({id: 'second', role: 'assistant', content: 'New answer', timestamp: 2});
     renderPage(page);
+    await Promise.resolve();
     expect(renderedMessages()).toEqual(['Question', 'New answer']);
     expect(thread.scrollTop).toBe(40);
     expect(thread.querySelector('.ai-conversation-page-message-content')!.firstChild).toBe(question);
     thread.scrollTop = 400;
     page.store.messages.push({id: 'third', role: 'assistant', content: 'More', timestamp: 3});
     renderPage(page);
+    await Promise.resolve();
     expect(thread.scrollTop).toBe(600);
   });
 
