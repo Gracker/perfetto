@@ -17,21 +17,105 @@
 #ifndef SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_ORDER_H_
 #define SRC_TRACE_PROCESSOR_CORE_EXEC_TREE_ORDER_H_
 
+#include <cstddef>
 #include <cstdint>
-#include <memory>
+#include <limits>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/status.h"
-#include "src/trace_processor/core/exec/breaker.h"
+#include "perfetto/ext/base/flat_hash_map.h"
+#include "perfetto/ext/base/murmur_hash.h"
+#include "src/trace_processor/core/exec/column_chunk.h"
 #include "src/trace_processor/core/exec/operator.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 #include "src/trace_processor/core/exec/row_store.h"
-#include "src/trace_processor/core/exec/run_held.h"
 #include "src/trace_processor/core/util/bit_vector.h"
 #include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
+
+// The parent of a root row.
+inline constexpr uint32_t kNoNode = std::numeric_limits<uint32_t>::max();
+
+// Appends node and parent-node Uint32 columns to a relation. Numbers are handed
+// out densely from zero in order of first sighting.
+//
+// This is the only operator which has to know how a relation stores its ids:
+// they can be of any width, and a filtered relation's ids are scattered over a
+// wide range. Numbering them densely means an array indexed by node is the
+// size of the input rather than of the table it was filtered from, and lets
+// every operator downstream deal only in node numbers.
+//
+// A table scanned in row order with every parent an earlier row is the common
+// case: the ids are the numbers, so nothing is looked up or checked.
+class TreeNumberNodes final : public Transform {
+ public:
+  static constexpr char kType = 0;
+  const void* type() const override { return &kType; }
+  void DescribeColumns(StepColumns* out) const override {
+    out->reads = {id_column_, parent_column_};
+    out->added = 2;
+  }
+
+  TreeNumberNodes(uint32_t id_column,
+                  uint32_t parent_column,
+                  const char* stage);
+
+  OperatorState* MakeState(Context& context) const override;
+  bool Process(RowBatch&, OperatorState&) const override;
+
+ private:
+  friend class PipelineFormatter;
+
+  struct Key {
+    int64_t value;
+    bool is_string;
+
+    bool operator==(const Key& other) const {
+      return value == other.value && is_string == other.is_string;
+    }
+  };
+  struct KeyHash {
+    size_t operator()(const Key& key) const {
+      return static_cast<size_t>(
+          base::MurmurHashCombine(key.value, key.is_string));
+    }
+  };
+  // Where the two columns appended to the batch are written.
+  struct Numbers {
+    uint32_t* nodes;
+    uint32_t* parent_nodes;
+  };
+  struct State : OperatorState {
+    explicit State(Context& context) : OperatorState(context) {}
+
+    // The number of each id seen.
+    // While the ids arriving are 0, 1, 2, ... they are already node numbers,
+    // so the map stays empty.
+    bool& dense = NewValue<bool>(true);
+    uint32_t& numbered = NewValue<uint32_t>();
+    base::FlatHashMapV2<Key, uint32_t, KeyHash>& numbers =
+        NewForRun<base::FlatHashMapV2<Key, uint32_t, KeyHash>>();
+    // Which nodes have had a row of their own, to catch an id used twice.
+    BitVector& has_row = NewForRun<BitVector>();
+
+    // Scratch for one call: the batch's ids and parent ids, whatever type
+    // they arrived as.
+    FlexVector<Variant>& ids = NewScratch<FlexVector<Variant>>();
+    FlexVector<Variant>& parents = NewScratch<FlexVector<Variant>>();
+  };
+
+  // Numbers a batch of a table scanned in row order whose parents all point
+  // back, or returns false having changed nothing.
+  bool NumberInOrder(const RowBatch&, uint32_t count, Numbers&, State&) const;
+  bool NumberByKey(const RowBatch&, uint32_t count, Numbers&, State&) const;
+  uint32_t Number(State&, const Variant& id) const;
+
+  uint32_t id_column_;
+  uint32_t parent_column_;
+  const char* stage_;
+};
 
 // TREE ORDER CHILD FIRST: puts tree rows into an order where every child
 // precedes its parent. A fold up a tree runs over this order.
@@ -48,47 +132,48 @@ namespace perfetto::trace_processor::core::exec {
 //
 // The input columns are node numbers, which TreeNumberNodes produces. No
 // column is added.
-class TreeChildFirst : public Breaker {
+class TreeChildFirst final : public Breaker {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
     out->reads = {node_column_, parent_column_};
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
-  TreeChildFirst(uint32_t node_column, uint32_t parent_column);
-  ~TreeChildFirst() override;
+  TreeChildFirst(uint32_t node_column,
+                 uint32_t parent_column,
+                 const char* stage);
 
  private:
   friend class PipelineFormatter;
 
   struct State : Breaker::State {
-    ~State() override;
+    explicit State(Context& context) : Breaker::State(context) {}
 
     // The rows, as they arrive.
-    Held<RowStore> rows{this};
+    RowStore& rows = NewForRun<RowStore>();
     // The node and parent of each row in order of arrival: what a sort needs.
-    Held<FlexVector<uint32_t>> nodes{this};
-    Held<FlexVector<uint32_t>> parents{this};
+    FlexVector<uint32_t>& nodes = NewForRun<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& parents = NewForRun<FlexVector<uint32_t>>();
 
     // What is known of the tree so far.
     // By node number.
-    Held<BitVector> has_row{this};
-    RunValue<uint32_t> nodes_seen{this};
+    BitVector& has_row = NewForRun<BitVector>();
+    uint32_t& nodes_seen = NewValue<uint32_t>();
     // Which orders the rows so far are still consistent with.
-    RunValue<bool> parent_first{this, true};
-    RunValue<bool> child_first{this, true};
+    bool& parent_first = NewValue<bool>(true);
+    bool& child_first = NewValue<bool>(true);
 
     // The rows served.
     // The order to emit the rows in. Empty means in arrival order.
-    Held<FlexVector<uint32_t>> order{this};
-    RunValue<uint32_t> emitted{this};
+    FlexVector<uint32_t>& order = NewForRun<FlexVector<uint32_t>>();
+    uint32_t& emitted = NewValue<uint32_t>();
   };
 
-  std::unique_ptr<Breaker::State> CreateState() const override;
+  Breaker::State* CreateState(Context& context) const override;
   bool Consume(const RowBatch& in, Breaker::State& state) const override;
   bool Finalize(Breaker::State& state) const override;
   bool Serve(RowBatch& out, Breaker::State& state) const override;
@@ -97,8 +182,9 @@ class TreeChildFirst : public Breaker {
 
   uint32_t node_column_;
   uint32_t parent_column_;
+  const char* stage_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 // TREE ORDER PARENT FIRST: puts tree rows into an order where every parent
@@ -115,33 +201,32 @@ class TreeChildFirst : public Breaker {
 // The order is parent first and nothing more: not a pre-order, so a fold
 // down keeps a value per node rather than a path. The input columns are node
 // numbers, which TreeNumberNodes produces. No column is added.
-class TreeParentFirst : public Operator {
+class TreeParentFirst final : public Operator {
  public:
   static constexpr char kType = 0;
   const void* type() const override { return &kType; }
   void DescribeColumns(StepColumns* out) const override {
     out->reads = {node_column_, parent_column_};
   }
-  void SetUnreadColumns(std::vector<bool> unread) override {
+  void SetUnreadColumns(BitVector unread) override {
     unread_ = std::move(unread);
   }
 
-  TreeParentFirst(uint32_t node_column, uint32_t parent_column);
-  ~TreeParentFirst() override;
+  TreeParentFirst(uint32_t node_column,
+                  uint32_t parent_column,
+                  const char* stage);
 
-  std::unique_ptr<OperatorState> MakeState(Context&) const override;
+  OperatorState* MakeState(Context& context) const override;
   OpResult Execute(const RowBatch& in,
                    RowBatch& out,
                    OperatorState& state) const override;
   OpResult Finish(RowBatch& out, OperatorState& state) const override;
-  base::Status status(const OperatorState& state) const override;
 
  private:
   friend class PipelineFormatter;
 
   struct State : OperatorState {
-    State() = default;
-    ~State() override;
+    explicit State(Context& c) : OperatorState(c) {}
 
     // What is known about each node number.
     struct Nodes {
@@ -153,8 +238,10 @@ class TreeParentFirst : public Operator {
       // Grows to at least `count` nodes, ahead of need.
       void Grow(uint32_t count);
       void Clear();
-      // Ends a run (see Held).
-      void EndRun();
+      void EndRun(uint64_t kept) {
+        Empty(&out, kept);
+        Empty(&first_waiting, kept);
+      }
     };
 
     // Rows which arrived before their parent. Each knows its node and the
@@ -168,31 +255,30 @@ class TreeParentFirst : public Operator {
       uint32_t let_go = 0;
 
       void Clear();
-      // Ends a run (see Held).
-      void EndRun();
+      void EndRun(uint64_t kept) {
+        Empty(&rows, kept);
+        Empty(&node, kept);
+        Empty(&next_waiting, kept);
+        let_go = 0;
+      }
     };
 
-    // What rows let go are gathered into.
-    Context* context = nullptr;
-
-    Held<base::Status> status{this};
-
     // The nodes, and the rows waiting on them.
-    Held<Nodes> nodes{this};
-    Held<Waiting> held{this};
+    Nodes& nodes = NewForRun<Nodes>();
+    Waiting& held = NewForRun<Waiting>();
 
     // Rows of `held` on their way out after the current batch, served a
     // batch at a time from `served`.
-    Held<FlexVector<uint32_t>> letting_go{this};
-    RunValue<uint32_t> served{this};
+    FlexVector<uint32_t>& letting_go = NewForRun<FlexVector<uint32_t>>();
+    uint32_t& served = NewValue<uint32_t>();
 
     // The batch's rows held, sliced out to be copied.
-    Held<RowBatch> held_batch{this};
+    RowBatch& held_batch = NewForRun<RowBatch>();
 
     // Scratch for one call: which of the batch's rows pass straight through,
     // and which are held.
-    CallScratch<FlexVector<uint32_t>> passing;
-    CallScratch<FlexVector<uint32_t>> holding;
+    FlexVector<uint32_t>& passing = NewScratch<FlexVector<uint32_t>>();
+    FlexVector<uint32_t>& holding = NewScratch<FlexVector<uint32_t>>();
   };
 
   // Moves every row waiting on `node` to `letting_go`.
@@ -201,8 +287,9 @@ class TreeParentFirst : public Operator {
 
   uint32_t node_column_;
   uint32_t parent_column_;
+  const char* stage_;
   // Input columns no later step reads (see Operator::SetUnreadColumns).
-  std::vector<bool> unread_;
+  BitVector unread_;
 };
 
 }  // namespace perfetto::trace_processor::core::exec

@@ -26,6 +26,9 @@ Upstream contributions use the separate
 
 ## Native Build and Verification
 
+For changes under `src/trace_processor/core/`, first read its `RULES.md` and
+run `tools/check_core_rules`.
+
 Commands below run from the Perfetto root. Read the
 [build instructions](contributing/build-instructions.md) for dependency setup,
 configuration and generators, and [testing](contributing/testing.md) for

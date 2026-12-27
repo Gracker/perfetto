@@ -18,13 +18,13 @@
 export interface EmbedderExtensionServer {
   readonly url: string;
   readonly authType: 'none' | 'https_sso';
+  // Old URLs of this server: saved entries pointing at them are removed.
+  readonly previousUrls?: ReadonlyArray<string>;
 }
 
 /**
- * Configuration for a branding badge displayed in the sidebar header.
- *
- * Example: To add a text-only branding badge, set in your embedder:
- *   readonly brandingBadge = {text: 'BRAND', color: '#e07020'};
+ * A small label drawn in the top-right corner of the sidebar header, on top
+ * of the sidebar logo.
  */
 export interface BrandingBadge {
   /** The text to display, e.g. "BRAND". */
@@ -40,6 +40,36 @@ export interface BrandingBadge {
    * allowed.
    */
   readonly image?: string;
+}
+
+/**
+ * Embedder customization of the UI's branding. Every field is optional and
+ * omitted fields keep the Perfetto default.
+ *
+ * Logo and favicon values may be either paths relative to the UI root (e.g.
+ * 'assets/my-logo.png', bundled with the UI) or inline data URIs (e.g.
+ * 'data:image/svg+xml,...'). External URLs are not allowed.
+ *
+ * Example: a custom sidebar logo with a text badge on top of it:
+ *   readonly branding = {
+ *     sidebarLogo: 'assets/my-brand.png',
+ *     badge: {text: 'BRAND', color: '#e07020'},
+ *   };
+ */
+export interface Branding {
+  /** Label drawn on top of the sidebar logo. Default: none. */
+  readonly badge?: BrandingBadge;
+  /** Logo shown in the sidebar header. Default: 'assets/brand.png'. */
+  readonly sidebarLogo?: string;
+  /** Logo shown on the home page. Default: 'assets/logo-3d.png'. */
+  readonly homePageLogo?: string;
+  /** Page favicon. Default: 'assets/favicon.png'. */
+  readonly favicon?: string;
+  /**
+   * Application name used in the browser tab title. Default: the initial
+   * document.title from index.html, or 'Perfetto UI'.
+   */
+  readonly appTitle?: string;
 }
 
 /**
@@ -59,10 +89,19 @@ export interface Embedder {
   // not already configured by the user. Undefined means no default.
   readonly extensionServer: EmbedderExtensionServer | undefined;
 
-  // Returns the branding badge to display in the sidebar header, or undefined
-  // if no custom branding should be shown.
-  readonly brandingBadge: BrandingBadge | undefined;
+  // Returns the branding customization, or undefined to use the Perfetto
+  // defaults.
+  readonly branding: Branding | undefined;
 
   // Returns the list of plugin IDs that should be enabled by default.
   readonly defaultPlugins: ReadonlyArray<string>;
+
+  // Optional documentation link shown in the support menu.
+  readonly documentationUrl?: string;
+
+  // Optional bug report link overriding the default policy URL.
+  readonly reportBugUrl?: string;
+
+  // Optional default UI color theme. Defaults to 'light'.
+  readonly defaultTheme?: 'light' | 'dark';
 }

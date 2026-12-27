@@ -2253,8 +2253,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
       // Backend already available — show welcome (scene detection deferred to /scene command)
       this.addRpcModeWelcomeMessage();
     } else if (appBackendUploadState === 'preparing') {
-      // Background upload/lease preparation is still in progress.
-      this.addBackendConnectingMessage();
+      // The live upload indicator belongs to the panel, not chat history.
       if (!isSmartPerfettoOidcMode()) this.listenForBackendUpload();
     } else if (appBackendUploadState === 'failed') {
       // Background upload failed — show unavailable state immediately
@@ -2681,24 +2680,6 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
               '⚠️ **Multi-file traces cannot be uploaded as one AI analysis trace**\n\nOpen one standalone trace file. This is an input capability limit, not a backend connection failure.',
             ),
       timestamp: Date.now(),
-    });
-    m.redraw();
-  }
-
-  /**
-   * 后端正在连接中的提示消息（非阻塞上传进行中）
-   */
-  private addBackendConnectingMessage(): void {
-    this.addMessage({
-      id: this.generateId(),
-      role: 'assistant',
-      flowTag: 'welcome',
-      content: uiText(
-        '⏳ **正在连接 AI 后端…**\n\nTrace 已加载到 WASM 引擎，AI 分析后端正在后台准备中。',
-        '⏳ **Connecting to the AI backend…**\n\nThe trace is loaded in the WASM engine while the AI backend prepares in the background.',
-      ),
-      timestamp: Date.now(),
-      transient: isSmartPerfettoOidcMode(),
     });
     m.redraw();
   }
@@ -3646,9 +3627,8 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
     const oidcMode = isSmartPerfettoOidcMode();
     const engineInRpcMode = !oidcMode && this.engine?.mode === 'HTTP_RPC';
     const hasBackendTrace = !!this.state.backendTraceId;
-    const backendUploadState = getBackendUploadState();
     const hasUploadInProgress =
-      !oidcMode && backendUploadState.state === 'uploading';
+      this.getAnalysisBackendPresentation().state === 'preparing';
     const isInRpcMode = oidcMode
       ? hasBackendTrace
       : engineInRpcMode || hasBackendTrace || hasUploadInProgress;
@@ -3958,7 +3938,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
 
               // Backend Unavailable Dialog - full overlay only when no existing messages
               // When messages exist, an inline banner is shown inside the messages area instead
-              !isInRpcMode && this.state.messages.length === 0
+              !isInRpcMode && !hasUploadInProgress && this.state.messages.length === 0
                 ? m('div.ai-rpc-dialog', [
                     this.state.isRetryingBackend
                       ? m(
@@ -4028,7 +4008,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
                 : null,
 
               // Messages with auto-scroll - show when connected OR when messages exist
-              isInRpcMode || this.state.messages.length > 0
+              isInRpcMode || hasUploadInProgress || this.state.messages.length > 0
                 ? m(
                     'div.ai-messages',
                     {
@@ -4944,6 +4924,7 @@ export class AIPanel implements m.ClassComponent<AIPanelAttrs> {
 
                     // Inline disconnection banner — shown when backend drops mid-conversation
                     !isInRpcMode &&
+                      !hasUploadInProgress &&
                       this.state.analysisMode !== 'conversation' &&
                       this.state.messages.length > 0
                       ? m('div.ai-disconnect-banner', [

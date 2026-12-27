@@ -200,6 +200,12 @@
   }
 }
 
+.pf-popup.pf-omnibox-popup {
+  .pf-popup-content {
+    padding: 0;
+  }
+}
+
 .pf-omnibox-dropdown {
   font-family: var(--pf-font-compact);
 
@@ -215,6 +221,7 @@
   .pf-omnibox-options-container {
     max-height: 450px;
     overflow-y: auto;
+    padding: 4px;
 
     .pf-omnibox-section-header {
       font-size: smaller;
@@ -268,7 +275,7 @@
   .pf-omnibox-dropdown-footer {
     display: flex;
     justify-content: center;
-    padding: 8px 0 6px 0;
+    padding: 8px;
     gap: 12px;
     border-top: solid 1px var(--pf-color-border);
 

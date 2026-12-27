@@ -14,9 +14,28 @@
 # limitations under the License.
 
 from python.generators.diff_tests.testing import Path, DataPath, Metric
-from python.generators.diff_tests.testing import Csv, Json, TextProto
+from python.generators.diff_tests.testing import Csv, TextProto, Zip
 from python.generators.diff_tests.testing import DiffTestBlueprint, TraceInjector
 from python.generators.diff_tests.testing import TestSuite
+
+
+def _encode_varint(value: int) -> bytes:
+  encoded = bytearray()
+  while value >= 0x80:
+    encoded.append((value & 0x7F) | 0x80)
+    value >>= 7
+  encoded.append(value)
+  return bytes(encoded)
+
+
+def _varint_field(field_number: int, value: int) -> bytes:
+  return _encode_varint(field_number << 3) + _encode_varint(value)
+
+
+def _bytes_field(field_number: int, payload: bytes) -> bytes:
+  return (_encode_varint((field_number << 3) | 2) +
+          _encode_varint(len(payload)) + payload)
+
 
 # vkSetDebugUtilsObjectNameEXT history of framebuffer handle 4096 on two
 # devices: named, renamed twice at the same timestamp, cleared with an empty
@@ -360,7 +379,10 @@ class GraphicsGpuTrace(TestSuite):
               'render_subpasses',
               'render_stage_category',
               'render_stage_name',
-              'upid'
+              'upid',
+              'standard_stage',
+              'parent_stage_id',
+              'render_pass_instance_id'
             )
           ) args USING (arg_set_id)
           ORDER BY ts;
@@ -1008,6 +1030,61 @@ class GraphicsGpuTrace(TestSuite):
           20,0.000000,"CounterB",1
         """))
 
+  def test_gpu_counter_interned_descriptor_domains(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              gpu_counter_descriptors {
+                iid: 1 gpu_id: 2 gpu_domain_id: 0
+                counter_descriptor { specs { counter_id: 1 name: "Power" } }
+              }
+              gpu_counter_descriptors {
+                iid: 2 gpu_id: 2 gpu_domain_id: 7
+                counter_descriptor { specs { counter_id: 1 name: "Power" } }
+              }
+              gpu_counter_descriptors {
+                iid: 3 gpu_id: 2
+                counter_descriptor { specs { counter_id: 1 name: "Power" } }
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 10
+            gpu_counter_event { counter_descriptor_iid: 1
+              counters { counter_id: 1 int_value: 10 } }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 20
+            gpu_counter_event { counter_descriptor_iid: 2
+              counters { counter_id: 1 int_value: 20 } }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 30
+            gpu_counter_event { counter_descriptor_iid: 3
+              counters { counter_id: 1 int_value: 30 } }
+          }
+        """),
+        query="""
+          SELECT c.ts, g.name, g.gpu_id,
+                 extract_arg(t.dimension_arg_set_id, 'gpu_domain') AS domain
+          FROM counter c
+          JOIN gpu_counter_track g ON g.id = c.track_id
+          JOIN track t ON t.id = c.track_id
+          ORDER BY c.ts;
+        """,
+        out=Csv("""
+          "ts","name","gpu_id","domain"
+          10,"Power",2,0
+          20,"Power",2,7
+          30,"Power",2,"[NULL]"
+        """))
+
   def test_gpu_counter_missing_timestamp_dropped(self):
     # A GpuCounterEvent packet without a timestamp on the containing TracePacket
     # cannot be placed on the timeline, so it is dropped at tokenization time
@@ -1310,3 +1387,1155 @@ class GraphicsGpuTrace(TestSuite):
           "gpufreq","gpu_frequency",1000,1500000.000000
           "gpufreq","gpu_frequency",2000,2100000.000000
         '''))
+
+  # VALUE_TYPE_UNSPECIFIED, STANDARD_COUNTER_UNSPECIFIED, and unset fields map
+  # to NULL.
+  def test_gpu_counter_spec_metadata(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_spec_metadata.textproto'),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            unit,
+            short_description,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","unit","short_description","value_type","standard_counter"
+          1,"GPU Active Cycles","Cycle","Active cycles","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES"
+          2,"ALU Active Cycles","Cycle","ALU cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
+          3,"ALU Utilization","%","ALU util","VALUE_TYPE_PERCENT","STANDARD_COUNTER_SHADER_ALU_UTILIZATION"
+          4,"Memory Read Bandwidth","B/s","Read bandwidth","VALUE_TYPE_PER_TIME_RATE","STANDARD_COUNTER_MEMORY_READ_BANDWIDTH"
+          5,"Shader Core Active Cycles","Cycle","Shader core cycles","VALUE_TYPE_INCREMENTAL_SUM","[NULL]"
+          6,"Unspecified Counter Enums","[NULL]","[NULL]","[NULL]","[NULL]"
+          7,"Cycles per Fragment","Cycle/Fragment","Cycles/fragment","VALUE_TYPE_RATIO","[NULL]"
+          8,"GPU Temperature","C","GPU temp","VALUE_TYPE_INSTANTANEOUS","[NULL]"
+        '''))
+
+  # A trace whose counter specs set none of the new fields. Only counter_id,
+  # which every spec has, is filled.
+  def test_gpu_counter_spec_legacy(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_counter_specs.textproto'),
+        query='''
+          SELECT
+            counter_id,
+            name,
+            unit,
+            short_description,
+            value_type,
+            standard_counter
+          FROM gpu_counter_track
+          ORDER BY counter_id;
+        ''',
+        out=Csv('''
+          "counter_id","name","unit","short_description","value_type","standard_counter"
+          1,"GPU Frequency","/s","[NULL]","[NULL]","[NULL]"
+          2,"Fragments / vertex","Fragment/Vertex","[NULL]","[NULL]","[NULL]"
+          3,"Fragment / Second","Pixel/s","[NULL]","[NULL]","[NULL]"
+          4,"Triangle Acceleration","Triangle/ms:ms","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # One stage for each StandardStage value, and a last stage whose
+  # specification does not set standard_stage. Both STANDARD_STAGE_UNSPECIFIED
+  # and an unset field map to NULL.
+  def test_gpu_render_stage_standard_stage(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_render_stage_standard_stage.textproto'),
+        query='''
+          SELECT ts, name, standard_stage
+          FROM gpu_slice
+          ORDER BY ts;
+        ''',
+        out=Csv('''
+          "ts","name","standard_stage"
+          100,"unspecified","[NULL]"
+          200,"binning","STANDARD_STAGE_BINNING"
+          300,"render","STANDARD_STAGE_RENDER"
+          400,"compute","STANDARD_STAGE_COMPUTE"
+          500,"ray_tracing","STANDARD_STAGE_RAY_TRACING"
+          600,"acceleration_structure","STANDARD_STAGE_ACCELERATION_STRUCTURE"
+          700,"neural","STANDARD_STAGE_NEURAL"
+          800,"transfer","STANDARD_STAGE_TRANSFER"
+          900,"clear","STANDARD_STAGE_CLEAR"
+          1000,"resolve","STANDARD_STAGE_RESOLVE"
+          1100,"blit","STANDARD_STAGE_BLIT"
+          1200,"present","STANDARD_STAGE_PRESENT"
+          1300,"driver_internal","STANDARD_STAGE_DRIVER_INTERNAL"
+          1400,"other","STANDARD_STAGE_OTHER"
+          1500,"custom","STANDARD_STAGE_CUSTOM"
+          1600,"unset","[NULL]"
+        '''))
+
+  # A render pass wrapper with a binning and a render child, a compute stage
+  # with a vendor child, a stage whose parent_event_id matches no stage in
+  # the trace, a child and parent pair at the same timestamp where the packet
+  # of the child comes first, and a self-parenting stage.
+  def test_gpu_render_stage_parent(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_render_stage_parent.textproto'),
+        query='''
+          SELECT
+            stage.ts,
+            stage.dur,
+            stage.name,
+            stage.standard_stage,
+            parent.name AS parent_name,
+            parent.standard_stage AS parent_standard_stage,
+            extract_arg(stage.arg_set_id, 'event_id') AS event_id_arg,
+            extract_arg(stage.arg_set_id, 'parent_event_id')
+              AS parent_event_id_arg
+          FROM gpu_slice AS stage
+          LEFT JOIN gpu_slice AS parent
+            ON stage.parent_stage_id = parent.id
+          ORDER BY stage.ts, stage.id;
+        ''',
+        out=Csv('''
+          "ts","dur","name","standard_stage","parent_name","parent_standard_stage","event_id_arg","parent_event_id_arg"
+          100,100,"render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]","[NULL]","[NULL]"
+          100,40,"binning","STANDARD_STAGE_BINNING","render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]"
+          140,60,"render","STANDARD_STAGE_RENDER","render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]"
+          300,50,"compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]","[NULL]","[NULL]"
+          310,20,"vendor step","STANDARD_STAGE_CUSTOM","compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]"
+          400,10,"compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]","[NULL]","[NULL]"
+          500,30,"binning","STANDARD_STAGE_BINNING","render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]"
+          500,80,"render pass","STANDARD_STAGE_CUSTOM","[NULL]","[NULL]","[NULL]","[NULL]"
+          600,15,"compute","STANDARD_STAGE_COMPUTE","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Two submissions repeat the same render pass instance id and the same
+  # command instance ids. The submission id tells them apart and joins each
+  # stage to its vkQueueSubmit slice. The last stage sets
+  # render_pass_instance_id to 0, which parsers treat as unset (NULL).
+  def test_gpu_render_stage_instance_ids(self):
+    return DiffTestBlueprint(
+        trace=Path('gpu_render_stage_instance_ids.textproto'),
+        query='''
+          SELECT
+            submit.ts AS submit_ts,
+            stage.submission_id,
+            stage.ts,
+            stage.name,
+            stage.render_pass_instance_id,
+            extract_arg(stage.arg_set_id, 'correlation_id') AS correlation_id,
+            command.key AS command_key,
+            command.int_value AS command_instance_id
+          FROM gpu_slice AS stage
+          JOIN gpu_slice AS submit
+            ON submit.name = 'vkQueueSubmit'
+            AND submit.submission_id = stage.submission_id
+          LEFT JOIN args AS command
+            ON command.arg_set_id = stage.arg_set_id
+            AND command.flat_key = 'command_instance_ids'
+          WHERE stage.name != 'vkQueueSubmit'
+          ORDER BY stage.ts, command.key;
+        ''',
+        out=Csv('''
+          "submit_ts","submission_id","ts","name","render_pass_instance_id","correlation_id","command_key","command_instance_id"
+          1000,1,1100,"binning",1,"rp:#1","[NULL]","[NULL]"
+          1000,1,1200,"render",1,"rp:#1","[NULL]","[NULL]"
+          1000,1,1300,"compute","[NULL]","[NULL]","command_instance_ids[0]",1
+          1000,1,1400,"transfer","[NULL]","[NULL]","command_instance_ids[0]",2
+          1000,1,1400,"transfer","[NULL]","[NULL]","command_instance_ids[1]",3
+          2000,2,2100,"binning",1,"rp:#1","[NULL]","[NULL]"
+          2000,2,2200,"render",1,"rp:#1","[NULL]","[NULL]"
+          2000,2,2300,"compute","[NULL]","[NULL]","command_instance_ids[0]",1
+          2000,2,2400,"transfer","[NULL]","[NULL]","command_instance_ids[0]",2
+          2000,2,2400,"transfer","[NULL]","[NULL]","command_instance_ids[1]",3
+          2000,2,2500,"binning","[NULL]","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Unknown wire enum values on GpuCounterSpec.{value_type, standard_counter}
+  # and InternedGpuRenderStageSpecification.standard_stage map to NULL.
+  def test_gpu_unknown_wire_enums(self):
+    unknown_counter_spec = (
+        _varint_field(1, 1) + _bytes_field(2, b'Unknown Counter Enums') +
+        _varint_field(13, 999) + _varint_field(14, 999))
+    known_counter_spec = (
+        _varint_field(1, 2) + _bytes_field(2, b'Known Counter Enums') +
+        _varint_field(13, 1) + _varint_field(14, 1))
+    counter_descriptor = (
+        _bytes_field(1, unknown_counter_spec) +
+        _bytes_field(1, known_counter_spec))
+    counter_packet = (
+        _varint_field(8, 0) + _varint_field(10, 1) +
+        _bytes_field(52, _bytes_field(1, counter_descriptor)))
+
+    queue_spec = _varint_field(1, 1) + _bytes_field(2, b'queue')
+    unknown_stage_spec = (
+        _varint_field(1, 2) + _bytes_field(2, b'unknown_stage') +
+        _varint_field(6, 999))
+    known_stage_spec = (
+        _varint_field(1, 3) + _bytes_field(2, b'known_stage') +
+        _varint_field(6, 2))
+    interned_data = (
+        _bytes_field(24, queue_spec) + _bytes_field(24, unknown_stage_spec) +
+        _bytes_field(24, known_stage_spec))
+    interned_packet = (
+        _varint_field(8, 0) + _varint_field(10, 1) +
+        _bytes_field(12, interned_data) + _varint_field(13, 1))
+
+    unknown_stage_event = (
+        _varint_field(1, 1) + _varint_field(2, 10) + _varint_field(13, 1) +
+        _varint_field(14, 2))
+    unknown_stage_packet = (
+        _varint_field(8, 100) + _varint_field(10, 1) + _varint_field(13, 2) +
+        _bytes_field(53, unknown_stage_event))
+
+    known_stage_event = (
+        _varint_field(1, 2) + _varint_field(2, 10) + _varint_field(13, 1) +
+        _varint_field(14, 3))
+    known_stage_packet = (
+        _varint_field(8, 200) + _varint_field(10, 1) + _varint_field(13, 2) +
+        _bytes_field(53, known_stage_event))
+
+    trace_bytes = (
+        _bytes_field(1, counter_packet) + _bytes_field(1, interned_packet) +
+        _bytes_field(1, unknown_stage_packet) +
+        _bytes_field(1, known_stage_packet))
+    return DiffTestBlueprint(
+        trace=Zip({'trace.pftrace': trace_bytes}),
+        query='''
+          SELECT
+            'counter_track' AS kind,
+            name,
+            value_type,
+            standard_counter,
+            NULL AS standard_stage
+          FROM gpu_counter_track
+          UNION ALL
+          SELECT
+            'render_stage' AS kind,
+            name,
+            NULL AS value_type,
+            NULL AS standard_counter,
+            standard_stage
+          FROM gpu_slice
+          ORDER BY kind, name;
+        ''',
+        out=Csv('''
+          "kind","name","value_type","standard_counter","standard_stage"
+          "counter_track","Known Counter Enums","VALUE_TYPE_INCREMENTAL_SUM","STANDARD_COUNTER_ACTIVE_CYCLES","[NULL]"
+          "counter_track","Unknown Counter Enums","[NULL]","[NULL]","[NULL]"
+          "render_stage","known_stage","[NULL]","[NULL]","STANDARD_STAGE_RENDER"
+          "render_stage","unknown_stage","[NULL]","[NULL]","[NULL]"
+        '''))
+
+  # Multi-machine trace with host (machine_id 0) and remote (machine_id 1001)
+  # GpuRenderStageEvent slices using parent_event_id. Both machines reuse
+  # event_id 1 and sequence_id 1, and remote emits child before parent at the
+  # same timestamp. Remote readers must run OnEventsFullyExtracted() to flush
+  # deferred args and resolve parent_stage_id within their own machine.
+  def test_gpu_render_stage_parent_multi_machine(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            interned_data {
+              gpu_specifications {
+                iid: 1
+                name: "host_queue"
+              }
+              gpu_specifications {
+                iid: 2
+                name: "render pass"
+                standard_stage: STANDARD_STAGE_CUSTOM
+              }
+              gpu_specifications {
+                iid: 3
+                name: "render"
+                standard_stage: STANDARD_STAGE_RENDER
+              }
+            }
+            sequence_flags: 1
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 100
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 10
+            }
+            sequence_flags: 2
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 120
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 40
+              hw_queue_iid: 1
+              stage_iid: 3
+              submission_id: 10
+              parent_event_id: 1
+            }
+            sequence_flags: 2
+          }
+          packet {
+            machine_id: 1001
+            remote_clock_sync {
+              synced_clocks {
+                client_clocks { clocks { clock_id: 6 timestamp: 0 } }
+                host_clocks { clocks { clock_id: 6 timestamp: 0 } }
+              }
+              synced_clocks {
+                client_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+                host_clocks { clocks { clock_id: 6 timestamp: 1000 } }
+              }
+            }
+          }
+          packet {
+            machine_id: 1001
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            interned_data {
+              gpu_specifications {
+                iid: 1
+                name: "remote_queue"
+              }
+              gpu_specifications {
+                iid: 2
+                name: "remote pass"
+                standard_stage: STANDARD_STAGE_CUSTOM
+              }
+              gpu_specifications {
+                iid: 3
+                name: "binning"
+                standard_stage: STANDARD_STAGE_BINNING
+              }
+            }
+            sequence_flags: 1
+          }
+          packet {
+            machine_id: 1001
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 30
+              hw_queue_iid: 1
+              stage_iid: 3
+              submission_id: 20
+              parent_event_id: 1
+            }
+            sequence_flags: 2
+          }
+          packet {
+            machine_id: 1001
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 80
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 20
+            }
+            sequence_flags: 2
+          }
+        '''),
+        query='''
+          SELECT
+            m.raw_id AS raw_machine_id,
+            stage.ts,
+            stage.name,
+            stage.standard_stage,
+            stage.submission_id,
+            parent.name AS parent_name,
+            parent_m.raw_id AS parent_raw_machine_id
+          FROM gpu_slice AS stage
+          JOIN gpu_track AS gt ON stage.track_id = gt.id
+          JOIN machine AS m ON gt.machine_id = m.id
+          LEFT JOIN gpu_slice AS parent ON stage.parent_stage_id = parent.id
+          LEFT JOIN gpu_track AS parent_gt ON parent.track_id = parent_gt.id
+          LEFT JOIN machine AS parent_m ON parent_gt.machine_id = parent_m.id
+          ORDER BY m.raw_id, stage.ts, stage.name;
+        ''',
+        out=Csv('''
+          "raw_machine_id","ts","name","standard_stage","submission_id","parent_name","parent_raw_machine_id"
+          0,100,"render pass","STANDARD_STAGE_CUSTOM",10,"[NULL]","[NULL]"
+          0,120,"render","STANDARD_STAGE_RENDER",10,"render pass",0
+          1001,200,"binning","STANDARD_STAGE_BINNING",20,"remote pass",1001
+          1001,200,"remote pass","STANDARD_STAGE_CUSTOM",20,"[NULL]","[NULL]"
+        '''))
+
+  def test_gpu_render_stage_hw_queue_id_multi_sequence(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 5 hw_queue_id: 0 }
+              gpu_specifications { iid: 10 name: "k0" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications {
+                iid: 9
+                hw_queue_id: 0
+                name: "Compute 0"
+                description: "Primary compute"
+              }
+              gpu_specifications { iid: 20 name: "k1" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 10
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 20
+              hw_queue_iid: 5
+              stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            sequence_flags: 2
+            timestamp: 15
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 20
+              hw_queue_iid: 9
+              stage_iid: 20
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            sequence_flags: 2
+            timestamp: 40
+            gpu_render_stage_event {
+              event_id: 3
+              duration: 10
+              hw_queue_iid: 9
+              stage_iid: 20
+            }
+          }
+        """),
+        query="""
+          SELECT
+            s.ts,
+            s.name AS slice_name,
+            s.hw_queue_id,
+            g.name AS track_name,
+            g.description AS track_desc,
+            extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS gpu_hw_queue,
+            extract_arg(t.dimension_arg_set_id, 'track_compressor_idx') AS lane,
+            (
+              SELECT COUNT(DISTINCT t2.track_group_id)
+              FROM gpu_slice s2
+              JOIN track t2 ON t2.id = s2.track_id
+            ) AS group_count
+          FROM gpu_slice s
+          JOIN gpu_track g ON g.id = s.track_id
+          JOIN track t ON t.id = s.track_id
+          ORDER BY s.ts;
+        """,
+        out=Csv("""
+          "ts","slice_name","hw_queue_id","track_name","track_desc","gpu","gpu_hw_queue","lane","group_count"
+          10,"k0",0,"Compute 0","Primary compute",0,0,0,1
+          15,"k1",0,"Compute 0","Primary compute",0,0,1,1
+          40,"k1",0,"Compute 0","Primary compute",0,0,0,1
+        """))
+
+  def test_gpu_render_stage_hw_queue_id_isolation(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Legacy 1" }
+              gpu_specifications { iid: 2 hw_queue_id: 1 name: "Explicit 1" }
+              gpu_specifications {
+                iid: 3
+                hw_queue_id: 4294967297
+                name: "High A"
+              }
+              gpu_specifications {
+                iid: 4
+                hw_queue_id: 8589934593
+                name: "High B"
+              }
+              gpu_specifications { iid: 10 name: "stage" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 10
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 gpu_id: 0 hw_queue_iid: 1 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 20
+            gpu_render_stage_event {
+              event_id: 2 duration: 10 gpu_id: 0 hw_queue_iid: 2 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 30
+            gpu_render_stage_event {
+              event_id: 3 duration: 10 gpu_id: 1 hw_queue_iid: 2 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 40
+            gpu_render_stage_event {
+              event_id: 4 duration: 10 gpu_id: 0 hw_queue_iid: 3 stage_iid: 10
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 50
+            gpu_render_stage_event {
+              event_id: 5 duration: 10 gpu_id: 0 hw_queue_iid: 4 stage_iid: 10
+            }
+          }
+        """),
+        query="""
+          SELECT
+            s.ts,
+            g.name AS track_name,
+            s.hw_queue_id,
+            extract_arg(t.dimension_arg_set_id, 'gpu') AS gpu,
+            extract_arg(t.dimension_arg_set_id, 'gpu_hw_queue') AS gpu_hw_queue,
+            (SELECT COUNT(DISTINCT track_id) FROM gpu_slice) AS distinct_tracks
+          FROM gpu_slice s
+          JOIN gpu_track g ON g.id = s.track_id
+          JOIN track t ON t.id = s.track_id
+          ORDER BY s.ts;
+        """,
+        out=Csv("""
+          "ts","track_name","hw_queue_id","gpu","gpu_hw_queue","distinct_tracks"
+          10,"Legacy 1",1,0,"[NULL]",5
+          20,"Explicit 1",1,0,1,5
+          30,"Explicit 1",1,1,1,5
+          40,"High A",4294967297,0,4294967297,5
+          50,"High B",8589934593,0,8589934593,5
+        """))
+
+  def test_gpu_graph_basic_and_replays(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Compute Queue" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "Kernel" category: COMPUTE }
+              debug_annotation_string_values { iid: 1 str: "matmul_layer" }
+              [perfetto.protos.GpuInternedData.compute_arg_names] {
+                iid: 1
+                name: "op_name"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1
+                name: "train_step"
+                args { name: "exec_graph_id" uint_value: 42 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 2
+                name: "child_sub"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1
+                graph_iid: 1
+                name: "kernel_a"
+                args { name_iid: 1 string_value_iid: 1 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2
+                graph_iid: 1
+                name: "event_record"
+                dependency_edges { node_iid: 1 }
+                args { name: "event_ptr" uint_value: 4096 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 3
+                graph_iid: 1
+                name: "kernel_b"
+                dependency_edges { node_iid: 2 }
+                dependency_edges {
+                  node_iid: 1
+                  args { name: "dependency_type" string_value: "programmatic" }
+                }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 4
+                graph_iid: 1
+                name: "tail_host_cb"
+                dependency_edges { node_iid: 3 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 5
+                graph_iid: 1
+                name: "invoke_child"
+                subgraph_iid: 2
+                dependency_edges { node_iid: 1 }
+              }
+            }
+          }
+          # Replay 1 (submission_id = 100)
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 50
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 100
+              name: "KernelA"
+              graph_node_iid: 1
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 160
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 40
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 100
+              name: "KernelB"
+              graph_node_iid: 3
+            }
+          }
+          # Replay 2 (submission_id = 200)
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 300
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 3
+              duration: 45
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 200
+              name: "KernelA"
+              graph_node_iid: 1
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 350
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 4
+              duration: 35
+              hw_queue_iid: 1
+              stage_iid: 2
+              submission_id: 200
+              name: "KernelB"
+              graph_node_iid: 3
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            'graph' AS kind,
+            g.name AS a,
+            CAST(extract_arg(g.arg_set_id, 'exec_graph_id') AS TEXT) AS b,
+            NULL AS c
+          FROM gpu_graph g
+          UNION ALL
+          SELECT
+            'node' AS kind,
+            n.name AS a,
+            sg.name AS b,
+            COALESCE(
+              extract_arg(n.arg_set_id, 'op_name'),
+              CAST(extract_arg(n.arg_set_id, 'event_ptr') AS TEXT)
+            ) AS c
+          FROM gpu_graph_node n
+          LEFT JOIN gpu_graph sg ON sg.id = n.subgraph_id
+          UNION ALL
+          SELECT
+            'edge' AS kind,
+            src.name AS a,
+            dst.name AS b,
+            extract_arg(e.arg_set_id, 'dependency_type') AS c
+          FROM gpu_graph_edge e
+          JOIN gpu_graph_node src ON src.id = e.source_node_id
+          JOIN gpu_graph_node dst ON dst.id = e.dest_node_id
+          UNION ALL
+          SELECT
+            'slice' AS kind,
+            s.name AS a,
+            n.name AS b,
+            CAST(s.submission_id AS TEXT) AS c
+          FROM gpu_slice s
+          JOIN gpu_graph_node n ON n.id = s.graph_node_id
+          UNION ALL
+          SELECT
+            'flow_count' AS kind,
+            CAST(COUNT(*) AS TEXT) AS a,
+            NULL AS b,
+            NULL AS c
+          FROM flow
+          ORDER BY kind, a, b, c;
+        ''',
+        out=Csv('''
+          "kind","a","b","c"
+          "edge","event_record","kernel_b","[NULL]"
+          "edge","kernel_a","event_record","[NULL]"
+          "edge","kernel_a","invoke_child","[NULL]"
+          "edge","kernel_a","kernel_b","programmatic"
+          "edge","kernel_b","tail_host_cb","[NULL]"
+          "flow_count","0","[NULL]","[NULL]"
+          "graph","child_sub","[NULL]","[NULL]"
+          "graph","train_step","42","[NULL]"
+          "node","event_record","[NULL]","4096"
+          "node","invoke_child","child_sub","[NULL]"
+          "node","kernel_a","[NULL]","matmul_layer"
+          "node","kernel_b","[NULL]","[NULL]"
+          "node","tail_host_cb","[NULL]","[NULL]"
+          "slice","KernelA","kernel_a","100"
+          "slice","KernelA","kernel_a","200"
+          "slice","KernelB","kernel_b","100"
+          "slice","KernelB","kernel_b","200"
+        '''))
+
+  def test_gpu_graph_search_integration(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "g" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "A"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "B"
+                dependency_edges { node_iid: 1 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 3 graph_iid: 1 name: "C"
+                dependency_edges { node_iid: 2 }
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              graph_node_iid: 3
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+          INCLUDE PERFETTO MODULE graphs.search;
+
+          SELECT n.name
+          FROM graph_reachable_dfs!(
+            gpu_graph_edge,
+            (SELECT id AS node_id FROM gpu_graph_node WHERE name = 'A')
+          ) r
+          JOIN gpu_graph_node n ON n.id = r.node_id
+          ORDER BY n.name;
+        ''',
+        out=Csv('''
+          "name"
+          "A"
+          "B"
+          "C"
+        '''))
+
+  def test_gpu_graph_sequence_isolation_and_reset(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q1" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "seq1_v1" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n_seq1_v1"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "s1_v1"
+              graph_node_iid: 1
+            }
+          }
+          # Sequence 2 reuses iid 1 independently.
+          packet {
+            trusted_packet_sequence_id: 2
+            timestamp: 150
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q2" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "seq2" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n_seq2"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 2
+            timestamp: 200
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 2 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "s2"
+              graph_node_iid: 1
+            }
+          }
+          # Sequence 1 clears incremental state and reuses iid 1.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 250
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q1" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "seq1_v2" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n_seq1_v2"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 300
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 3 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "s1_v2"
+              graph_node_iid: 1
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            s.name AS slice_name,
+            g.name AS graph_name,
+            n.name AS node_name,
+            (SELECT COUNT(*) FROM gpu_graph) AS distinct_graphs,
+            (SELECT COUNT(*) FROM gpu_graph_node) AS distinct_nodes
+          FROM gpu_slice s
+          JOIN gpu_graph_node n ON n.id = s.graph_node_id
+          JOIN gpu_graph g ON g.id = n.graph_id
+          ORDER BY s.ts;
+        ''',
+        out=Csv('''
+          "slice_name","graph_name","node_name","distinct_graphs","distinct_nodes"
+          "s1_v1","seq1_v1","n_seq1_v1",3,3
+          "s2","seq2","n_seq2",3,3
+          "s1_v2","seq1_v2","n_seq1_v2",3,3
+        '''))
+
+  def test_gpu_graph_cycle_and_missing_refs(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Q" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "K" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] { iid: 1 name: "cyclic" }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "A"
+                dependency_edges { node_iid: 2 }
+                dependency_edges { node_iid: 1 }
+                dependency_edges { node_iid: 999 }
+                dependency_edges {
+                  args { name: "orphan" int_value: 1 }
+                }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "B"
+                dependency_edges { node_iid: 1 }
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 3 graph_iid: 777 subgraph_iid: 666 name: "missing_graphs"
+              }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 1 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "valid"
+              graph_node_iid: 1
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 200
+            sequence_flags: 2
+            gpu_render_stage_event {
+              event_id: 2 duration: 10 hw_queue_iid: 1 stage_iid: 2
+              name: "missing"
+              graph_node_iid: 888
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            'edge' AS kind,
+            src.name AS a,
+            dst.name AS b
+          FROM gpu_graph_edge e
+          JOIN gpu_graph_node src ON src.id = e.source_node_id
+          JOIN gpu_graph_node dst ON dst.id = e.dest_node_id
+          UNION ALL
+          SELECT
+            'node' AS kind,
+            n.name AS a,
+            COALESCE(g.name, 'NULL') || ':' || COALESCE(sg.name, 'NULL') AS b
+          FROM gpu_graph_node n
+          LEFT JOIN gpu_graph g ON g.id = n.graph_id
+          LEFT JOIN gpu_graph sg ON sg.id = n.subgraph_id
+          UNION ALL
+          SELECT
+            'slice' AS kind,
+            s.name AS a,
+            COALESCE(n.name, 'NULL') AS b
+          FROM gpu_slice s
+          LEFT JOIN gpu_graph_node n ON n.id = s.graph_node_id
+          ORDER BY kind, a, b;
+        ''',
+        out=Csv('''
+          "kind","a","b"
+          "edge","A","A"
+          "edge","A","B"
+          "edge","B","A"
+          "node","A","cyclic:NULL"
+          "node","B","cyclic:NULL"
+          "node","missing_graphs","NULL:NULL"
+          "slice","missing","NULL"
+          "slice","valid","A"
+        '''))
+
+  def test_gpu_graph_without_render_stage_event(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          # Interval 1: interned graph + nodes with no GpuRenderStageEvent,
+          # flushed when SEQ_INCREMENTAL_STATE_CLEARED arrives.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1 name: "unexecuted_cleared"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "u1_a"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "u1_b"
+                dependency_edges { node_iid: 1 }
+              }
+            }
+          }
+          # Interval 2: clears sequence 1 and defines a new graph with no
+          # GpuRenderStageEvent, flushed at OnEventsFullyExtracted.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            sequence_flags: 1
+            interned_data {
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1 name: "unexecuted_eof"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "u2_a"
+              }
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            'node' AS kind,
+            g.name AS a,
+            n.name AS b
+          FROM gpu_graph_node n
+          JOIN gpu_graph g ON g.id = n.graph_id
+          UNION ALL
+          SELECT
+            'edge' AS kind,
+            src.name AS a,
+            dst.name AS b
+          FROM gpu_graph_edge e
+          JOIN gpu_graph_node src ON src.id = e.source_node_id
+          JOIN gpu_graph_node dst ON dst.id = e.dest_node_id
+          ORDER BY kind, a, b;
+        ''',
+        out=Csv('''
+          "kind","a","b"
+          "edge","u1_a","u1_b"
+          "node","unexecuted_cleared","u1_a"
+          "node","unexecuted_cleared","u1_b"
+          "node","unexecuted_eof","u2_a"
+        '''))
+
+  def test_gpu_graph_packet_loss_dedup(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r'''
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 0
+            sequence_flags: 1
+            interned_data {
+              gpu_specifications { iid: 1 name: "Compute Queue" category: COMPUTE }
+              gpu_specifications { iid: 2 name: "Kernel" category: COMPUTE }
+              [perfetto.protos.GpuInternedData.gpu_graphs] {
+                iid: 1 name: "post_loss_graph"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 1 graph_iid: 1 name: "n1"
+              }
+              [perfetto.protos.GpuInternedData.gpu_graph_nodes] {
+                iid: 2 graph_iid: 1 name: "n2"
+                dependency_edges { node_iid: 1 }
+              }
+            }
+          }
+          # Post-loss event without SEQ_NEEDS_INCREMENTAL_STATE must share the
+          # same GpuGraphSequenceState as the pre-loss generation so flushing
+          # at EOF does not duplicate graph/node/edge rows.
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 100
+            previous_packet_dropped: 1
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 20
+              hw_queue_iid: 1
+              stage_iid: 2
+              name: "after_loss"
+              graph_node_iid: 2
+            }
+          }
+        '''),
+        query='''
+          INCLUDE PERFETTO MODULE std.gpu.graph;
+
+          SELECT
+            (SELECT count(*) FROM gpu_graph) AS graphs,
+            (SELECT count(*) FROM gpu_graph_node) AS nodes,
+            (SELECT count(*) FROM gpu_graph_edge) AS edges,
+            n.name AS slice_node
+          FROM gpu_slice s
+          JOIN gpu_graph_node n ON n.id = s.graph_node_id;
+        ''',
+        out=Csv('''
+          "graphs","nodes","edges","slice_node"
+          1,2,1,"n2"
+        '''))
+
+  def test_gpu_render_stage_logical_queue_id(self):
+    return DiffTestBlueprint(
+        trace=TextProto(r"""
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 1
+            interned_data {
+              graphics_contexts { iid: 1 pid: 42 api: CUDA }
+              gpu_specifications { iid: 1 hw_queue_id: 0 name: "Channel #0" }
+              gpu_specifications { iid: 2 name: "gemm" category: COMPUTE }
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            sequence_flags: 2
+            timestamp: 10
+            gpu_render_stage_event {
+              event_id: 1
+              duration: 15
+              gpu_id: 0
+              hw_queue_iid: 1
+              stage_iid: 2
+              context: 1
+              logical_queue_id: 4294967303
+            }
+          }
+          packet {
+            trusted_packet_sequence_id: 1
+            timestamp: 30
+            gpu_render_stage_event {
+              event_id: 2
+              duration: 10
+              gpu_id: 0
+              hw_queue_iid: 1
+              stage_iid: 2
+              context: 1
+            }
+          }
+        """),
+        query="""
+          SELECT
+            s.ts,
+            s.name,
+            p.pid,
+            s.hw_queue_id,
+            s.logical_queue_id,
+            (SELECT count(*) FROM gpu_slice) AS gpu_slice_count
+          FROM gpu_slice s
+          LEFT JOIN process p USING (upid)
+          ORDER BY s.ts;
+        """,
+        out=Csv("""
+          "ts","name","pid","hw_queue_id","logical_queue_id","gpu_slice_count"
+          10,"gemm",42,0,4294967303,2
+          30,"gemm",42,0,"[NULL]",2
+        """))

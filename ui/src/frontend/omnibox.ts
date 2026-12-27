@@ -255,6 +255,7 @@ export class Omnibox implements m.ClassComponent<OmniboxAttrs> {
           }
         },
       }),
+      desc.feature,
     );
   }
 
@@ -539,6 +540,7 @@ class OmniboxWidget implements m.ClassComponent<OmniboxWidgetAttrs> {
     return m(
       Popup,
       {
+        className: 'pf-omnibox-popup',
         onPopupMount: (dom: HTMLElement) => (this.popupElement = dom),
         onPopupUnMount: (_dom: HTMLElement) => (this.popupElement = undefined),
         isOpen: exists(options),

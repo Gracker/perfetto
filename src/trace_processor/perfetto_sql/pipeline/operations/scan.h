@@ -25,16 +25,15 @@
 #include <variant>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
 #include "perfetto/ext/base/status_or.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/op_types.h"
 #include "src/trace_processor/core/dataframe/types.h"
-#include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
-#include "src/trace_processor/perfetto_sql/pipeline/operations/where.h"
+#include "src/trace_processor/perfetto_sql/pipeline/operations/relational.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
-#include "src/trace_processor/sqlite/sql_source.h"
-
-struct SyntaqlitePerfettoPipeSource;
 
 namespace perfetto::trace_processor::core::exec {
 class Source;
@@ -44,20 +43,10 @@ namespace perfetto::trace_processor::core::dataframe {
 class Dataframe;
 }  // namespace perfetto::trace_processor::core::dataframe
 
-namespace perfetto::perfetto_sql::analysis {
-class RelationLineage;
-}  // namespace perfetto::perfetto_sql::analysis
-
 namespace perfetto::trace_processor::pipeline {
 
 class Lowering;
 class PlanNode;
-
-// A relation a source reads: the plan node producing it and its columns.
-struct SourceRelation {
-  PlanNodeId node = 0;
-  std::vector<NamedColumn> columns;
-};
 
 // A dataframe column a scan reads.
 struct ScanDataframeColumn {
@@ -78,49 +67,46 @@ struct ScanDataframe {
   uint64_t stamp = 0;
 };
 
-// The dataframe the plan is passed as its `index`-th argument when it runs.
-// SQLite builds it from a relation the plan read from SQL.
+// A dataframe passed positionally as `args[index]` when the statement runs.
+//
+// Used in two ways:
+// - PipeSQL SQL subqueries hoisted into `__intrinsic_dataframe_agg`: `read` is
+//   empty, so columns are matched by name at bind time.
+// - Programmatic `Builder::Scan` statements: `read` stores each scanned
+//   column's index in the source dataframe so binding is O(1) and supports
+//   hidden columns and secondary indexes.
 struct ScanDataframeArg {
   uint32_t index = 0;
+  std::vector<uint32_t> read;
 };
 
 // The conditions of a WHERE directly on a scan which the scan answers by
 // searching its dataframe instead of testing every row. Made by Where::Rewrite
 // on a bound plan, so never serialized.
 struct ScanSearch {
-  enum class Kind : uint8_t {
-    // A condition no row can match, so nothing is read.
-    kEmpty,
-    // Searches of sorted columns, which narrow the rows to a range kept in
-    // table order.
-    kSorted,
-    // Equalities on an index's leading columns, read in index order, cut to
-    // the range of any searches of sorted columns.
-    kIndex,
-  };
-  Kind kind = Kind::kEmpty;
-  // For kIndex, which of the dataframe's indexes.
+  // A condition no row can match, so nothing is read.
+  struct EmptySearch {};
+  // Searches of sorted columns, which narrow the rows to a range kept in table
+  // order.
+  struct SortedSearch {};
+  // Equalities on an index's leading columns, read in index order, cut to the
+  // range of any searches of sorted columns.
+  struct IndexSearch {};
+  using Kind = base::TypeSet<EmptySearch, SortedSearch, IndexSearch>;
+  Kind kind{EmptySearch{}};
+  // For an index search, which of the dataframe's indexes.
   uint32_t index = 0;
-  // For kIndex, how many of `predicates`, from the first, are searches of
-  // sorted columns rather than equalities on the index.
+  // For an index search, how many of `predicates`, from the first, are searches
+  // of sorted columns rather than equalities on the index.
   uint32_t sorted = 0;
   // The conditions searched, in the order they are searched.
   std::vector<WherePredicate> predicates;
 };
 
 // Reads all rows of a source. Always the first operation.
-class Scan : public PlanOperation {
+class Scan final : public PlanOperation {
  public:
   static const OperationRegistration kRegistration;
-
-  // Builds the plan for what a source reads: a dataframe or SQL.
-  static base::StatusOr<SourceRelation> BuildRelation(Compiler*,
-                                                      uint32_t source);
-
-  // The name a source's columns can be qualified with, if it has one.
-  static std::optional<NameId> SourceQualifier(
-      Compiler*,
-      const SyntaqlitePerfettoPipeSource& n);
 
   // Adds a scan reading `columns` of `dataframe`, which is registered as
   // `name`, to `plan` as its root, its columns named as the dataframe's.
@@ -146,11 +132,11 @@ class Scan : public PlanOperation {
   };
   // How searching the dataframe would answer some of a WHERE's conditions.
   struct SearchPlan {
-    ScanSearch::Kind kind = ScanSearch::Kind::kEmpty;
-    // For kIndex, which of the dataframe's indexes.
+    ScanSearch::Kind kind = ScanSearch::EmptySearch{};
+    // For an index search, which of the dataframe's indexes.
     uint32_t index = 0;
-    // For kIndex, how many of `answered`, from the first, search sorted
-    // columns.
+    // For an index search, how many of `answered`, from the first, search
+    // sorted columns.
     uint32_t sorted = 0;
     // The conditions answered, in the order they are searched.
     std::vector<uint32_t> answered;
@@ -159,7 +145,7 @@ class Scan : public PlanOperation {
   // choosing as the dataframe's own planner does: no rows at all if a
   // condition can match none, else binary searches of sorted columns and then
   // an index on the equalities left. nullopt if it can answer none.
-  std::optional<SearchPlan> PlanSearch(const std::vector<Condition>& conditions,
+  std::optional<SearchPlan> PlanSearch(base::Span<const Condition> conditions,
                                        const Bindings::Dataframe& data) const;
 
   // Makes the scan answer `search` instead of reading every row.
@@ -172,20 +158,16 @@ class Scan : public PlanOperation {
   // Where a scan reads from: a dataframe, SQL, or a dataframe argument. SQL
   // sources become dataframe arguments when the plan is written into SQL, and
   // those are bound to dataframes when it is loaded.
-  using Source = std::variant<Dataframe, SqlSource, DataframeArg>;
-  // A column a dataframe scan reads, and the name it is read as.
-  struct DataframeColumn {
-    NameId name;
-    uint32_t index;
-  };
+  using Source = std::variant<Dataframe, std::string, DataframeArg>;
 
+  friend class Builder;
   // Test-only formatting; keep payload details out of the public interface.
   friend class LogicalPlanFormatter;
   // Materializes SQL sources for execution tests without exposing the payload.
   friend class TestCatalog;
 
   // PlanOperation implementation. Dispatch goes through the base interface.
-  std::unique_ptr<PlanOperation> Clone() const override;
+  bool FiltersRows() const override { return true; }
   std::optional<uint32_t> Prune(std::vector<bool>* needed) override;
   OutputProperties Derive(DeriveContext&) const override;
   void Lower(Lowering*, const PlanNode&) const override;
@@ -194,50 +176,19 @@ class Scan : public PlanOperation {
   void Serialize(PlanCodec&) override;
   base::Status ResolveDataframes(const LogicalPlan&,
                                  PlanNodeId self,
-                                 const Catalog&,
+                                 const Catalog* catalog,
                                  const PlanKey* key,
                                  Bindings*) const override;
-  base::Status BindDataframeArgs(
-      const LogicalPlan&,
-      PlanNodeId self,
-      const std::vector<const dataframe::Dataframe*>&,
-      StringPool*,
-      Bindings*) const override;
+  base::Status BindDataframeArgs(const LogicalPlan&,
+                                 PlanNodeId self,
+                                 base::Span<const dataframe::Dataframe* const>,
+                                 StringPool*,
+                                 Bindings*) const override;
 
-  static base::Status BuildPlan(Compiler*, uint32_t);
-
-  // The finalized dataframe a source names, if it can be read without SQLite.
-  static const dataframe::Dataframe* FindDirectDataframe(
-      Compiler*,
-      const SyntaqlitePerfettoPipeSource& n);
-
-  // Fails unless every column of a source has a name a pipeline can use.
-  // Crossing from SQL into a pipeline needs proper names, as creating a
-  // PERFETTO TABLE does.
-  static base::Status CheckSourceNames(Compiler*,
-                                       const std::vector<NamedColumn>& columns,
-                                       uint32_t at);
   static Bindings::Dataframe BindingFor(const dataframe::Dataframe& dataframe,
                                         const ScanDataframe& data);
-  static Scan BuildDataframeScan(Compiler*,
-                                 const dataframe::Dataframe& dataframe,
-                                 std::string name,
-                                 const std::vector<DataframeColumn>& columns);
-  // The columns of a source read through SQLite.
-  static base::StatusOr<perfetto_sql::analysis::RelationLineage> AnalyzeSource(
-      Compiler*,
-      uint32_t from);
-  // The finalized dataframe a source keeps the rows of, if it only chooses
-  // and renames that dataframe's columns, which are added to `columns`.
-  static const dataframe::Dataframe* FindRenamedDataframe(
-      Compiler*,
-      const perfetto_sql::analysis::RelationLineage& lineage,
-      std::vector<DataframeColumn>* columns);
-  static Scan BuildSqlScan(
-      Compiler*,
-      uint32_t from,
-      const perfetto_sql::analysis::RelationLineage& lineage);
-  static void AddScanColumn(Compiler*, Scan* scan, NameId name, PlanType type);
+  static PlanType ColumnTypeFor(const dataframe::Dataframe& dataframe,
+                                uint32_t index);
 
   // Sets a source answering `search_`.
   void LowerSearch(Lowering*,

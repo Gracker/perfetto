@@ -20,7 +20,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -38,10 +37,8 @@
 #include "src/trace_processor/core/dataframe/cursor_impl.h"
 #include "src/trace_processor/core/dataframe/dataframe.h"
 #include "src/trace_processor/core/dataframe/specs.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/operator.h"
-#include "src/trace_processor/core/exec/param_value.h"
 #include "src/trace_processor/core/exec/row_batch.h"
 
 namespace perfetto::trace_processor::core::exec {
@@ -123,9 +120,9 @@ void RunExecutor(benchmark::State& state,
                  const Value& value) {
   const Slices s;
   const dataframe::Dataframe& df = s.df();
-  Filter filter({{1, op, 0}}, &s.pool());
-  DataframeScan scan({df.shared_column(kId), df.shared_column(column)},
-                     df.row_count(), ReadDirection::kForwards);
+  Filter filter({{1, op, 0}}, &s.pool(), {});
+  DataframeScan scan({&df.column(kId), &df.column(column)}, df.row_count(),
+                     Forwards{});
   ParamCaster<OneValue> caster =
       GetParamCaster<OneValue>(df.column_type(column), op);
   OneValue fetcher(value);
@@ -133,8 +130,8 @@ void RunExecutor(benchmark::State& state,
 
   Context context;
   context.SetParams(base::Span<const ParamValue>(cast));
-  std::unique_ptr<OperatorState> scan_state = scan.MakeState(context);
-  std::unique_ptr<OperatorState> filter_state = filter.MakeState(context);
+  OperatorState* scan_state = scan.MakeState(context);
+  OperatorState* filter_state = filter.MakeState(context);
   RowBatch batch;
   for (auto _ : state) {
     caster(fetcher, 0, s.pool(), &cast[0]);

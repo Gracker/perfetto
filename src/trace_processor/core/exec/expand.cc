@@ -19,20 +19,16 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
-#include <memory>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/logging.h"
 #include "src/trace_processor/core/common/filter_kernels.h"
 #include "src/trace_processor/core/common/null_types.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/operator.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/selection.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 namespace {
@@ -97,24 +93,21 @@ void ExpandColumn(const ColumnView& view,
 
 }  // namespace
 
-Expand::Expand(std::vector<uint32_t> columns) : columns_(std::move(columns)) {}
-
-Expand::~Expand() = default;
-Expand::State::~State() = default;
+Expand::Expand(FlexVector<uint32_t> columns) : columns_(std::move(columns)) {}
 
 void Expand::DescribeColumns(StepColumns* out) const {
-  out->reads = columns_;
+  out->reads = FlexVector<uint32_t>::CopyOf(columns_);
 }
 
-std::unique_ptr<OperatorState> Expand::MakeState(Context& context) const {
-  return std::make_unique<State>(context);
+OperatorState* Expand::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
 }
 
 bool Expand::Process(RowBatch& batch, OperatorState& state) const {
-  Context& context = *state.Cast<State>().context;
+  Context& context = state.context();
   for (uint32_t column : columns_) {
     ColumnView view = batch.column(column);
-    PERFETTO_DCHECK(view.kind() == ColumnView::Kind::kSparse);
+    PERFETTO_DCHECK(view.kind().Is<ColumnView::SparseColumn>());
     if (batch.size() == 0) {
       batch.SetNullColumn(column, view.type(), context);
       continue;

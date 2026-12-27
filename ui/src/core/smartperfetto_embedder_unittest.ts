@@ -13,7 +13,7 @@ describe('SmartPerfetto deployment origin', () => {
     'https://ui.perfetto.dev.example.org',
   ]) {
     test(`does not enable Google-hosted services on ${origin}`, () => {
-      const embedder = createEmbedder(origin);
+      const embedder = createEmbedder(false, origin);
       expect(embedder.googleHosted).toBeFalsy();
       expect(embedder.analyticsId).toBeUndefined();
       expect(embedder.extensionServer).toBeUndefined();

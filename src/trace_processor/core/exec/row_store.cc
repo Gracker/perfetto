@@ -22,18 +22,14 @@
 #include <limits>
 #include <memory>
 #include <utility>
-#include <vector>
 
 #include "perfetto/base/compiler.h"
 #include "perfetto/base/logging.h"
 #include "perfetto/base/status.h"
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/exec/column_chunk.h"
-#include "src/trace_processor/core/exec/column_view.h"
-#include "src/trace_processor/core/exec/context.h"
 #include "src/trace_processor/core/exec/row_batch.h"
-#include "src/trace_processor/core/exec/run_held.h"
-#include "src/trace_processor/core/exec/selection.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 
 namespace perfetto::trace_processor::core::exec {
 
@@ -48,7 +44,7 @@ base::Status RowStore::Append(const RowBatch& in, Context& context) {
     return base::OkStatus();
   }
   if (in.size() > std::numeric_limits<uint32_t>::max() - size_) {
-    return base::ErrStatus("row store: too many rows");
+    return base::ErrStatus("too many rows");
   }
   // The planner guarantees every batch of a step has the same columns.
   PERFETTO_DCHECK(shape_.column_count() == in.column_count());
@@ -63,7 +59,7 @@ base::Status RowStore::Append(const RowBatch& in, Context& context) {
     Keep(in, context);
     return base::OkStatus();
   }
-  trimmed_.Project(in, held_columns_);
+  trimmed_.Project(in, held_columns_.span());
   Keep(trimmed_, context);
   // Not to keep the batch's buffers until the next one.
   trimmed_.Reset();
@@ -77,8 +73,8 @@ void RowStore::SetShape(const RowBatch& in, Context& context) {
   stored_column_.assign(in.column_count(), kNotHeld);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = in.column(c);
-    if (c < unread_.size() && unread_[c] &&
-        column.kind() != ColumnView::Kind::kVariant) {
+    if (unread_ && c < unread_->size() && unread_->is_set(c) &&
+        !column.kind().Is<ColumnView::VariantColumn>()) {
       // Read back as nulls.
       shape_.SetNullColumn(c, column.type(), context);
       continue;
@@ -116,7 +112,7 @@ bool RowStore::Shares(const RowBatch& in) {
   bool buffers = false;
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     // A sparse column cannot be packed, and borrows its storage.
-    if (in.column(c).kind() == ColumnView::Kind::kSparse) {
+    if (in.column(c).kind().Is<ColumnView::SparseColumn>()) {
       return true;
     }
     buffers |= static_cast<bool>(in.buffer(c));
@@ -125,6 +121,7 @@ bool RowStore::Shares(const RowBatch& in) {
 }
 
 void RowStore::Hold(const RowBatch& in) {
+  PERFETTO_CHECK(held_ < kMaxHeld);
   if (!held_) {
     nullable_.clear();
     nullable_.push_back_multiple(false, in.column_count());
@@ -139,7 +136,7 @@ void RowStore::Hold(const RowBatch& in) {
   held.CopyFrom(in);
   for (uint32_t c = 0; c < in.column_count(); ++c) {
     const ColumnView& column = held.column(c);
-    if (column.kind() == ColumnView::Kind::kSparse) {
+    if (column.kind().Is<ColumnView::SparseColumn>()) {
       // Read only in place (see Place()): never gathered.
       holds_sparse_ = true;
       sources_[c].push_back({nullptr, nullptr, 0});
@@ -149,7 +146,7 @@ void RowStore::Hold(const RowBatch& in) {
     if (column.validity()) {
       nullable_[c] = true;
     }
-    if (column.kind() == ColumnView::Kind::kSequence) {
+    if (column.kind().Is<ColumnView::SequenceColumn>()) {
       sequence_[c] = true;
     }
   }
@@ -157,7 +154,6 @@ void RowStore::Hold(const RowBatch& in) {
       in.selection().prefix()) {
     dense_ += in.size();
   } else {
-    PERFETTO_DCHECK(held_ < 1u << (32 - kPlaceRowBits));
     const Selection& selection = in.selection();
     for (uint32_t i = 0; i < in.size(); ++i) {
       places_.push_back((held_ << kPlaceRowBits) | selection[i]);
@@ -204,22 +200,22 @@ void RowStore::Clear() {
   size_ = 0;
 }
 
-void RowStore::EndRun() {
+void RowStore::EndRun(uint64_t kept) {
   Clear();
-  EndRunOf(&ends_);
-  EndRunOf(&places_);
-  EndRunOf(&nullable_);
-  EndRunOf(&sequence_);
+  Empty(&ends_, kept);
+  Empty(&places_, kept);
+  Empty(&nullable_, kept);
+  Empty(&sequence_, kept);
   for (FlexVector<GatherSource>& sources : sources_) {
-    EndRunOf(&sources);
+    Empty(&sources, kept);
   }
   // The batches kept for reuse take a few KB each.
-  size_t keep = kRunKeptBytes / sizeof(RowBatch);
+  uint64_t keep = kept / sizeof(RowBatch);
   if (batches_.size() > keep) {
-    batches_.resize(keep);
+    batches_.resize(static_cast<size_t>(keep));
   }
   if (views_.size() > keep) {
-    views_.resize(keep);
+    views_.resize(static_cast<size_t>(keep));
   }
 }
 
@@ -377,19 +373,11 @@ uint32_t RowStore::GatherInPlace(RowBatch* out,
     // Viewed as a run, which readers take in one go.
     return ViewRun(out, batch, rows[0], count);
   }
-  for (uint32_t c = 0; c < shape_.column_count(); ++c) {
-    uint32_t stored = stored_column_[c];
-    if (stored == kNotHeld) {
-      out->AddColumn(shape_.column(c), shape_.buffer(c));
-      continue;
-    }
-    out->AddColumn(held.column(stored), held.buffer(stored));
-  }
+  ViewHeld(held, out);
   std::array<uint32_t, kMaxBatchRows> batch_rows;
   for (uint32_t r = 0; r < count; ++r) {
     batch_rows[r] = RowInBatch(rows[r]);
   }
-  out->SetRowCount(held.selection().rows());
   out->mutable_selection().Reorder(
       base::Span<const uint32_t>(batch_rows.data(), batch_rows.data() + count));
   return count;

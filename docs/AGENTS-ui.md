@@ -149,7 +149,7 @@ using it. Prefer iteration or tuples when appropriate, and use
 ## Isolated component testing
 
 Use `ui/run-dev-server --enable-component-harness` to serve colocated
-`*.fixture.ts` examples at `/component_harness.html`. Keep fixtures stubbed
+`*.fixture.ts` examples at `/component_harness.html#/<name>` (optional `?theme=dark&guides=0`). Keep fixtures stubbed
 and independent of real traces, external services and shipped modules. Use
 `*.ctest.ts` and the Playwright `components` project for interactions that
 depend on real layout, input or focus. Keep logic and wiring in jsdom tests.

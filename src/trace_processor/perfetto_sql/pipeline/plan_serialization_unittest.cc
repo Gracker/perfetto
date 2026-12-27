@@ -27,8 +27,9 @@
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/ext/base/status_or.h"
 #include "src/trace_processor/containers/string_pool.h"
-#include "src/trace_processor/core/exec/row_cursor.h"
+#include "src/trace_processor/core/exec/pipeline.h"
 #include "src/trace_processor/perfetto_sql/parser/perfetto_sql_parser.h"
+#include "src/trace_processor/perfetto_sql/pipeline/builder.h"
 #include "src/trace_processor/perfetto_sql/pipeline/logical_plan.h"
 #include "src/trace_processor/perfetto_sql/pipeline/operation_registry.h"
 #include "src/trace_processor/perfetto_sql/pipeline/physical_plan.h"
@@ -72,8 +73,9 @@ class PlanSerializationTest : public ::testing::Test {
     PerfettoSqlParser parser(macros_, catalog_, /*pipelines_allowed=*/true);
     parser.Reset(SqlSource::FromExecuteQuery(sql));
     PERFETTO_CHECK(parser.Next());
-    LogicalPlan plan = std::move(
-        std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement()).plan);
+    LogicalPlan plan = TestCatalog::ExtractPlan(
+        std::move(std::get<PerfettoSqlParser::Pipeline>(parser.TakeStatement())
+                      .statement));
     auto dataframes =
         TestCatalog::BuildSqlSources(connection_.get(), &pool_, plan);
     PERFETTO_CHECK(dataframes.ok());
@@ -82,7 +84,7 @@ class PlanSerializationTest : public ::testing::Test {
   }
 
   std::string Serialize(const std::string& sql) {
-    return SerializePlan(Compile(sql), key_);
+    return SerializePlan(Compile(sql), &key_);
   }
 
   base::StatusOr<BoundPlan> Deserialize(const std::string& bytes) {
@@ -101,20 +103,25 @@ const char* const kPipelines[] = {
     "FROM df |> TREE ACCUMULATE UP SUM(self) AS total |> SELECT id, total",
     "FROM df |> TREE KEY PATHS BY self AS (key, parent_key) |> SELECT id, key",
     "FROM df |> TREE ACCUMULATE DOWN SUM(self) AS a, SUM(id) AS b",
+    "FROM df |> AGGREGATE PERCENTILE_DISC(self, 0.9) AS a GROUP BY parent_id",
     "FROM (SELECT ts, dur, cpu FROM spans WHERE dur > 1)",
     "INTERVAL INTERSECTION OF (spans AS a, spans AS b) PER cpu",
     "FROM spans |> INTERVAL FLATTEN PER cpu AGGREGATE SUM(dur) AS d",
     "FROM spans |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS n |> SELECT ts, n",
     "FROM spans |> INTERVAL FILL GAPS WITH spans PER cpu",
     "FROM spans |> INTERVAL FILL GAPS WITH (SELECT ts, dur FROM spans)",
+    "FROM spans |> INTERVALS FROM EVENTS PER cpu KEEPING LAST OPEN",
+    "FROM spans |> INTERVALS FROM EVENTS CLOSING LAST AT (100)",
     "FROM df |> ORDER BY self DESC, id |> SELECT id",
     "FROM spans |> INTERVAL FLATTEN AGGREGATE COUNT(*) AS n |> ORDER BY n",
     "FROM df |> SELECT parent_id |> DISTINCT",
     "FROM df |> ORDER BY self |> LIMIT 3 OFFSET 1 |> SELECT id",
+    "FROM df |> LIMIT 3 OFFSET 1 PER parent_id |> SELECT id",
     "FROM df |> EXTEND 'a''b' AS s, 2.5 AS d, -1 AS n |> SELECT s, d, n",
     "FROM df |> EXTEND self > 5 AS a, 2.5 < id AS b, self != id AS c",
     "FROM df |> EXTEND self IS NULL AS a, id NOTNULL AS b",
     "FROM df |> EXTEND coalesce(self, id, 1) AS a, iif(self, id, NULL) AS b",
+    "FROM df |> EXTEND max(self, id, 1) AS a, min(self, 2.5) AS b",
     "FROM (SELECT 'x' AS s) |> EXTEND s GLOB 'x*' AS a",
     "FROM df |> WHERE self > 0 AND id < 10",
     "FROM (SELECT 'x' AS s, 1 AS id) |> WHERE s != 'a''b' AND s IN ('x', 'y')",
@@ -131,9 +138,8 @@ TEST_F(PlanSerializationTest, PlansRoundTrip) {
   for (const char* sql : kPipelines) {
     auto read = Deserialize(Serialize(sql));
     ASSERT_TRUE(read.ok()) << sql << ": " << read.status().message();
-    ASSERT_TRUE(
-        BindDataframeArgs(&*read, DataframeArgs(dataframes_), &pool_).ok())
-        << sql;
+    auto args = DataframeArgs(dataframes_);
+    ASSERT_TRUE(BindDataframeArgs(&*read, args, &pool_).ok()) << sql;
     ASSERT_TRUE(RunBoundPasses(&*read, {&pool_}).ok());
     EXPECT_TRUE(Lower(&*read, {&pool_})) << sql;
   }
@@ -182,16 +188,18 @@ TEST_F(PlanSerializationTest, UnstampedPlansAreRefused) {
 }
 
 TEST_F(PlanSerializationTest, PlansWithTooManyOutputsAreNotWritten) {
-  LogicalPlan plan = Compile("FROM df |> SELECT id");
-  ASSERT_EQ(plan.output().size(), 1u);
+  const dataframe::Dataframe* df = catalog_.FindDataframe("df");
+  ASSERT_NE(df, nullptr);
+  auto make_stmt = [&](uint32_t output_count) {
+    Builder b;
+    std::vector<uint32_t> cols = {0};
+    auto scanned = b.Scan(*df, cols);
+    std::vector<ColumnId> outputs(output_count, scanned.columns[0].id);
+    return b.Finish(scanned.relation, outputs);
+  };
 
-  LogicalPlan at_limit = plan;
-  at_limit.output().assign(kMaxPipelineColumns, plan.output()[0]);
-  EXPECT_TRUE(SelectPipelineSql(at_limit, key_).ok());
-
-  LogicalPlan over_limit = plan;
-  over_limit.output().assign(kMaxPipelineColumns + 1, plan.output()[0]);
-  EXPECT_FALSE(SelectPipelineSql(over_limit, key_).ok());
+  EXPECT_TRUE(make_stmt(kMaxPipelineColumns).ToSqliteSql(key_).ok());
+  EXPECT_FALSE(make_stmt(kMaxPipelineColumns + 1).ToSqliteSql(key_).ok());
 }
 
 // A lookup checks no two operations share the tag it finds.

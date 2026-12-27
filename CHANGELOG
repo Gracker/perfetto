@@ -1,4 +1,72 @@
 Unreleased:
+  Tracing service and probes:
+   * Removed: "resolve_process_fds" option in "linux.process_stats" data
+     source (deprecated since v52). The option is now a no-op.
+   * Removed: "linux.inode_file_map" data source (deprecated since v52).
+  Trace Processor:
+   * Fixed `trace_bounds` (and so `trace_start()` and `trace_end()`) leaving
+     out Vulkan memory events that change no `vulkan.mem.*` counter, such as
+     buffer and image metadata, unmatched destroys and zero-size allocations.
+   * Fixed track-scoped flow events (Fuchsia FXT, JSON v1, and TrackEvent
+     v1) binding to already-ended complete (duration) or instant child slices
+     instead of the enclosing slice open at the flow event's timestamp, and
+     stopped unmatched pending flow ends from emitting spurious flows from
+     slice 0 (recording `flow_end_without_start` instead).
+   * Fixed ART method v2 traces producing shifted/overflowed timestamps due to
+     missing `start_tsc` subtraction, `int64_t` scaling overflow, `thread-cpu`
+     clock scaling (`tsc_frequency == 1`), and the 2-byte summary length header.
+   * Fixed a startup crash (`PERFETTO_CHECK` failure on
+     `SQLITE_DBCONFIG_FP_DIGITS`) when built against SQLite 3.55.0+, which
+     disabled that option. SQL double-to-text conversions now use SQLite's
+     default 17 significant digits instead of 15.
+   * Added heapprofd unwinding quality stats (stale maps, unknown frames and
+     unwinding errors) and fixed heapprofd_unwind_samples being over-counted
+     for profiles with multiple dumps or heaps.
+   * Fixed queries filtering a multi-column PERFETTO INDEX with `=` on
+     one column and `IN` with more than 64 values on the next, e.g.
+     `a = 1 AND b IN (SELECT ...)`, returning rows which did not match
+     the `=`.
+   * Fixed the `android_startup` metric, and anything else that includes
+     `android.frames.timeline`, using over 10x more memory than in v58 on
+     some traces, enough to run out of memory (regression introduced in
+     v59.1).
+   * Fixed parsing of R8/ProGuard mapping files that contain more than one
+     `R8$$REMOVED$$CLASS$$<n>` placeholder, which failed with "Duplicate
+     class.". Mapping parse errors now report the correct line number when
+     the file has blank lines.
+   * Added support for the merged-class metadata of R8 mapping format 2.4:
+     classes with a `com.android.tools.r8.mergedClasses` comment are now
+     flagged as potentially merged.
+   * Fixed `android_battery_charge.energy_counter_uwh` always being NULL.
+     The battery's energy counter is now imported as the
+     `batt.energy_counter_uwh` counter track.
+   * Fixed perf.data files failing to load with "Unexpected data" when
+     simpleperf had recorded to a path that held an older, longer
+     recording. The leftover bytes are now ignored and reported in the
+     import logs as `perf_trailing_bytes_ignored`.
+   * Added `memory_property_flags` and `usage_flags` to `VulkanMemoryEvent`.
+     Vulkan buffers, images and driver allocations are now classified into
+     usage clusters (e.g. `staging_transfer`, `color_render_target`), stored
+     in the new `vulkan_memory_allocations.cluster` column and reported by
+     the new per-process `vulkan.mem.app.usage.<cluster>` and
+     `vulkan.mem.driver.usage.<cluster>` counter tracks.
+   * Fixed the `vulkan.mem.driver.scope.*` and
+     `vulkan.mem.device.memory.type.*` counters adding up the memory of all
+     processes instead of only the memory of their own process. Unmatched
+     `OP_DESTROY` events with a non-zero allocation handle and unmatched
+     `OP_DESTROY_BOUND` events with a non-zero `object_handle` or
+     `device_memory` are now ignored instead of subtracting `memory_size` and
+     making counters wrap negative (events with `0` handles still subtract,
+     clamped at zero).
+   * `perfetto` exports are now zstd compressed using Arrow's per-buffer
+     compression, making them 5-12x smaller on large traces.
+   * Added the `arrow_zstd_tar` export format: `arrow_tar` with every Arrow
+     buffer compressed with zstd, typically 4-6x smaller.
+   * Fixed `GLOB` filters on trace processor tables matching one byte, not
+     one UTF-8 character, with `?` and `[...]`, so `'é' GLOB '??'` was true.
+     They now match SQLite.
+   * Added import of the memcg values recorded by the `linux.cgroup` data
+     source, as counter tracks per cgroup.
   UI:
     * Connect an eligible ChatGPT plan to the local SmartPerfetto assistant,
       choose an available model and manage plan usage.
@@ -10,22 +78,34 @@ Unreleased:
       allow reading local trace history while the analysis backend is offline.
     * Open SmartPerfetto's model provider settings from the home page without
       loading a trace.
-
-v59.1 - 2026-10-23:
-  Misc:
-    * Fixed the Linux and Android release builds, which failed on the
-      release builder because of a newer GCC installation there. v59.0 was
-      never released because of this.
-
-v59.0 - 2026-10-22:
-  Tracing service and probes:
-   *
-  Trace Processor:
-   *
-  UI:
-   *
+   * Changed the embedder API for branding: `Embedder.brandingBadge` moved to
+     `Embedder.branding.badge`. `Embedder.branding` can also replace the
+     sidebar logo, home page logo and favicon.
+   * Merged the Heap Dump Explorer into Memscope as a unified Memory Explorer
+     page (`/memory`).
+   * Fixed "Add debug track" failing when a query column isn't a plain name,
+     e.g. an expression without AS.
+   * Added ISO-8601 realtime timestamp display with timezone offset / `Z`.
+   * Constrained tall popups and popup menus to scroll within the available
+     viewport or overlay container height.
+   * Added the memory cgroup (memcg) counters recorded by the `linux.cgroup`
+     data source: by cgroup under "Memory cgroup" in the memory group, and
+     for the cgroups of processes also in the process's track group.
   SDK:
-   *
+   * Replaced the is_name_static bool on
+     PerfettoTe{Named,Counter,State}TrackRegister() and
+     PerfettoTe{Named,Counter,State}TrackFillDesc() with
+     PerfettoTe{Named,Counter,State}TrackParams structs (breaking change).
+     Callers can now set TrackDescriptor and CounterDescriptor fields such as
+     CounterDescriptor.categories.
+   * Rust SDK: emitting track events no longer takes a lock, so threads
+     tracing the same categories no longer serialize. With 8 threads a
+     scoped slice costs about 5x less, on par with the C SDK.
+   * Rust SDK: replaced the macro-generated unregister() function in
+     track_event_categories! with stop() (keeping unregister() as a
+     deprecated alias). It stops tracing on the categories without removing
+     them from the C registry; they stay known to the tracing service (and
+     their descriptors remain readable) until the process exits.
 
 v60.0 - 2026-12-09:
   Tracing service and probes:

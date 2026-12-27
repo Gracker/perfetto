@@ -32,6 +32,7 @@
 #include "perfetto/ext/base/span.h"
 #include "src/trace_processor/core/common/storage_types.h"
 #include "src/trace_processor/core/util/bit_vector.h"
+#include "src/trace_processor/core/util/flex_vector.h"
 #include "src/trace_processor/core/util/slab.h"
 
 namespace perfetto::trace_processor::core {
@@ -60,7 +61,7 @@ struct Tree {
   // definition, so a default-constructed tree resolves ids correctly.
   struct IdIndex {
     bool identity_ids = true;
-    std::vector<uint32_t> dense;  // dense uint32 ids -> row, kNullParent absent
+    FlexVector<uint32_t> dense;  // dense uint32 ids -> row, kNullParent absent
     // Arbitrary ids -> row. Optional because FlatHashMap's constructor is
     // explicit, which would break aggregate initialization of Tree.
     std::optional<base::FlatHashMap<int64_t, uint32_t>> hash;
@@ -98,7 +99,7 @@ struct Tree {
   struct Column {
     // Null-typed columns have no payload at all; their null_bv marks every
     // row as null and their data is never read.
-    using Type = base::TypeSet<Int64, Double, String, Null>;
+    using Type = ValueType;
 
     // Creates a null-typed column of |rows| rows: no payload, every row null.
     static Column CreateNull(uint32_t rows) {

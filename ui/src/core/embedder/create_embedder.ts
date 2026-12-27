@@ -18,9 +18,12 @@ import {PerfettoUiEmbedder} from './perfetto_ui_embedder';
 
 // Loopback is also the normal origin of an installed SmartPerfetto. Only the
 // upstream HTTPS domain should use Google's hosted services and legal footer.
-export function createEmbedder(origin = self.location?.origin ?? ''): Embedder {
+export function createEmbedder(
+  testingMode: boolean,
+  origin = self.location?.origin ?? '',
+): Embedder {
   if (origin.startsWith('https://') && origin.endsWith('.perfetto.dev')) {
-    return new PerfettoUiEmbedder();
+    return new PerfettoUiEmbedder(testingMode);
   }
   return new DefaultEmbedder();
 }

@@ -17,6 +17,7 @@
 #ifndef SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PLAN_TYPES_H_
 #define SRC_TRACE_PROCESSOR_PERFETTO_SQL_PIPELINE_PLAN_TYPES_H_
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -24,6 +25,8 @@
 #include <type_traits>
 #include <vector>
 
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
 #include "src/trace_processor/core/common/schema.h"
 #include "src/trace_processor/core/common/storage_types.h"
 
@@ -34,6 +37,10 @@ using core::Schema;
 
 // Stable within a plan. Lowering assigns physical batch positions separately.
 using ColumnId = uint32_t;
+
+inline bool Contains(base::Span<const ColumnId> columns, ColumnId column) {
+  return std::find(columns.begin(), columns.end(), column) != columns.end();
+}
 
 // Whether a plan is copied to and from bytes holding Ts as their bytes, as it
 // can only be if a T has no padding, whose bytes are uninitialized. A struct
@@ -123,7 +130,9 @@ struct NamedColumn {
 using PlanNodeId = uint32_t;
 
 // Which way a tree is walked: from the leaves up, or from the roots down.
-enum class TreeDirection : uint8_t { kUp, kDown };
+struct TreeUp {};
+struct TreeDown {};
+using TreeDirection = base::TypeSet<TreeUp, TreeDown>;
 
 // A sort key: the first key in a list decides, each later one breaks ties.
 struct SortKey {
@@ -132,6 +141,13 @@ struct SortKey {
   // Explicit, so a plan's keys can be copied as bytes.
   uint8_t pad_[3] = {};
 };
+
+// Returns the type that both `a` and `b` convert to without loss, or nullopt
+// if one is a string and the other a number.
+//
+// A column of unknown type is checked at runtime to hold the other side's
+// type. For integers the check uses Int64, so it accepts any integer.
+std::optional<PlanType> CommonType(const PlanType& a, const PlanType& b);
 
 }  // namespace perfetto::trace_processor::pipeline
 

@@ -18,7 +18,6 @@
 #define SRC_TRACE_PROCESSOR_IMPORTERS_PROTO_GPU_EVENT_PARSER_H_
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -28,17 +27,18 @@
 
 #include "perfetto/ext/base/flat_hash_map.h"
 #include "perfetto/protozero/field.h"
+#include "perfetto/trace_processor/ref_counted.h"
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_render_stage_event.pbzero.h"
 #include "src/trace_processor/importers/common/args_tracker.h"
 #include "src/trace_processor/importers/proto/gpu_counter_sequence_state.h"
 #include "src/trace_processor/importers/proto/packet_sequence_state_generation.h"
-#include "src/trace_processor/importers/proto/vulkan_memory_tracker.h"
 #include "src/trace_processor/storage/trace_storage.h"
 
-#include "protos/perfetto/trace/gpu/vulkan_memory_event.pbzero.h"
 #include "src/trace_processor/tables/counter_tables_py.h"
+#include "src/trace_processor/tables/metadata_tables_py.h"
+#include "src/trace_processor/tables/profiler_tables_py.h"
 
 namespace perfetto {
 
@@ -50,20 +50,10 @@ namespace trace_processor {
 
 class TraceProcessorContext;
 
-struct ProtoEnumHasher {
-  template <typename T>
-  std::size_t operator()(T t) const {
-    return static_cast<std::size_t>(t);
-  }
-};
-
 // Class for parsing graphics related events.
 class GpuEventParser {
  public:
   using ConstBytes = protozero::ConstBytes;
-  using VulkanMemoryEventSource = protos::pbzero::VulkanMemoryEvent::Source;
-  using VulkanMemoryEventOperation =
-      protos::pbzero::VulkanMemoryEvent::Operation;
   explicit GpuEventParser(TraceProcessorContext*);
 
   // GPU counter descriptor helpers, used at tokenization time by
@@ -78,8 +68,8 @@ class GpuEventParser {
       base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>;
   TrackId InternGpuCounterTrack(
       int32_t gpu_id,
-      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder&
-          spec);
+      const protos::pbzero::GpuCounterDescriptor::GpuCounterSpec::Decoder& spec,
+      std::optional<uint32_t> gpu_domain_id = std::nullopt);
   GroupMetadataMap BuildGroupMetadata(
       const protos::pbzero::GpuCounterDescriptor::Decoder& desc);
   void InsertCounterGroups(
@@ -105,14 +95,16 @@ class GpuEventParser {
   void ParseGraphicsFrameEvent(int64_t timestamp, ConstBytes);
   void ParseGpuLog(int64_t ts, ConstBytes);
 
-  void ParseVulkanMemoryEvent(PacketSequenceStateGeneration*, ConstBytes);
-  void UpdateVulkanMemoryAllocationCounters(
-      UniquePid,
-      const protos::pbzero::VulkanMemoryEvent::Decoder&);
-
   void ParseVulkanApiEvent(int64_t, ConstBytes);
 
   void ParseGpuMemTotalEvent(int64_t, ConstBytes);
+
+  void OnGpuGraphInternedData(
+      uint32_t packet_sequence_id,
+      const RefPtr<PacketSequenceStateGeneration>& state);
+  void OnIncrementalStateCleared(uint32_t packet_sequence_id);
+
+  void OnEventsFullyExtracted();
 
  private:
   StringId GetFullStageName(
@@ -142,7 +134,6 @@ class GpuEventParser {
                            std::optional<tables::CounterTable::Id>* last_id);
 
   TraceProcessorContext* const context_;
-  VulkanMemoryTracker vulkan_memory_tracker_;
 
   const StringId context_id_id_;
   const StringId render_target_id_;
@@ -156,14 +147,27 @@ class GpuEventParser {
   const StringId frame_id_id_;
   const StringId submission_id_id_;
   const StringId hw_queue_id_id_;
+  const StringId logical_queue_id_id_;
   const StringId upid_id_;
   const StringId pid_id_;
   const StringId tid_id_;
+
+  struct CounterScope {
+    tables::GpuTable::Id ugpu;
+    std::optional<uint32_t> gpu_domain_id;
+  };
 
   // Track-level last_id for GPU counters. Used by both the interned and the
   // legacy inline descriptor paths when pushing samples. Key: TrackId.
   base::FlatHashMap<TrackId, std::optional<tables::CounterTable::Id>>
       gpu_counter_last_id_;
+  base::FlatHashMap<TrackId, CounterScope> gpu_counter_scopes_;
+
+  // For GpuCounterSpec
+  const StringId counter_id_id_;
+  const StringId short_description_id_;
+  const StringId value_type_id_;
+  const StringId standard_counter_id_;
 
   // For GpuRenderStageEvent
   struct HwQueueInfo {
@@ -183,6 +187,23 @@ class GpuEventParser {
   const StringId workgroup_z_id_;
   const StringId description_id_;
   const StringId correlation_id_;
+  const StringId standard_stage_id_;
+  const StringId parent_stage_id_id_;
+  const StringId render_pass_instance_id_id_;
+  const StringId command_instance_ids_id_;
+  const StringId graph_node_id_id_;
+  struct PendingParentStage {
+    SliceId slice_id;
+    uint64_t parent_event_id;
+    ArgsTracker::CompactArgSet args;
+  };
+  std::vector<PendingParentStage> pending_parent_stages_;
+  // Active per-sequence generations that have received InternedGpuGraph or
+  // InternedGpuGraphNode entries. Flushed and released on
+  // SEQ_INCREMENTAL_STATE_CLEARED (or at OnEventsFullyExtracted for still-open
+  // sequences) so cleared IncrementalStates are never pinned until EOF.
+  base::FlatHashMap<uint32_t, RefPtr<PacketSequenceStateGeneration>>
+      gpu_graph_generations_;
   std::vector<std::optional<HwQueueInfo>> gpu_hw_queue_ids_;
   base::FlatHashMap<uint64_t, bool> gpu_hw_queue_ids_name_to_set_;
 
@@ -195,6 +216,13 @@ class GpuEventParser {
   void ParseComputeKernelLaunch(PacketSequenceStateGeneration* sequence_state,
                                 protozero::ConstBytes bytes,
                                 ArgsInserter* inserter);
+  std::optional<tables::GpuGraphTable::Id> InternGpuGraph(
+      PacketSequenceStateGeneration* sequence_state,
+      uint64_t graph_iid);
+  std::optional<tables::GpuGraphNodeTable::Id> InternGpuGraphNode(
+      PacketSequenceStateGeneration* sequence_state,
+      uint64_t node_iid);
+  void FlushGpuGraphs(PacketSequenceStateGeneration* sequence_state);
 
   void InternGpuContext(
       uint64_t context_id,
@@ -205,16 +233,6 @@ class GpuEventParser {
 
   // Graphics contexts already inserted into gpu_context table.
   base::FlatHashMap<uint64_t, bool> gpu_contexts_inserted_;
-
-  // For VulkanMemoryEvent
-  std::unordered_map<protos::pbzero::VulkanMemoryEvent::AllocationScope,
-                     int64_t /*counter_value*/,
-                     ProtoEnumHasher>
-      vulkan_driver_memory_counters_;
-  std::unordered_map<uint32_t /*memory_type*/, int64_t /*counter_value*/>
-      vulkan_device_memory_counters_allocate_;
-  std::unordered_map<uint32_t /*memory_type*/, int64_t /*counter_value*/>
-      vulkan_device_memory_counters_bind_;
 
   // For GpuLog
   const StringId tag_id_;

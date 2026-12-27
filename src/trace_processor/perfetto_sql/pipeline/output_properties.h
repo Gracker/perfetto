@@ -24,11 +24,15 @@
 #include <vector>
 
 #include "perfetto/base/status.h"
+#include "perfetto/ext/base/span.h"
+#include "perfetto/ext/base/type_set.h"
+#include "src/trace_processor/containers/string_pool.h"
 #include "src/trace_processor/core/common/op_types.h"
+#include "src/trace_processor/core/common/row_estimate.h"
 #include "src/trace_processor/core/common/storage_types.h"
-#include "src/trace_processor/core/exec/dataframe_windows.h"
+#include "src/trace_processor/core/exec/dataframe_scan.h"
 #include "src/trace_processor/core/exec/expression.h"
-#include "src/trace_processor/core/exec/param_value.h"
+#include "src/trace_processor/core/exec/filter.h"
 #include "src/trace_processor/perfetto_sql/pipeline/literal.h"
 #include "src/trace_processor/perfetto_sql/pipeline/plan_types.h"
 
@@ -77,6 +81,15 @@ struct OutputProperties {
     bool all_null = false;
   };
 
+  // What is known of a column's values in the relation it was read from.
+  struct ColumnStats {
+    ColumnId id = 0;
+    // 0 if not known.
+    double distinct = 0;
+    // Consecutive integers in row order, as a table's ids are.
+    bool sequence = false;
+  };
+
   // The most recent sort, while nothing has read its order, and what was known
   // before it: it can still be undone.
   struct OpenSort {
@@ -96,18 +109,45 @@ struct OutputProperties {
   // Whether the rows are grouped by `keys` and sorted by `sorted_by` within
   // each group. Sorting by some keys first also groups by them. For example,
   // rows sorted by (cpu, ts) are grouped by cpu and sorted by ts in each group.
-  bool IsArranged(const std::vector<ColumnId>& keys,
-                  const std::vector<SortKey>& sorted_by) const;
+  bool IsArranged(base::Span<const ColumnId> keys,
+                  base::Span<const SortKey> sorted_by) const;
 
   // The longest prefix of a known sort order that uses only `allowed`.
-  std::vector<SortKey> SortedBy(const std::vector<ColumnId>& allowed) const;
+  std::vector<SortKey> SortedBy(base::Span<const ColumnId> allowed) const;
 
   // The direction the rows walk the tree of `node` and `parent` in, if known.
   std::optional<TreeDirection> TreeWalk(ColumnId node, ColumnId parent) const;
 
+  // Whether no two rows hold the same value of `column`, other than null.
+  bool IsUnique(ColumnId column) const;
+  bool AnyUnique(base::Span<const ColumnId> ids) const;
+
+  // Whether `column` is known to be a sequence (see ColumnStats).
+  bool IsSequence(ColumnId column) const;
+
+  std::vector<ColumnId> ColumnIds() const;
+
+  const ColumnStats* StatsOf(ColumnId column) const;
+
+  // The distinct values of `column`, or 0 if not known.
+  double DistinctValues(ColumnId column) const;
+
+  // Applies a condition `op` on `column` comparing with `literals` to the
+  // estimate.
+  void EstimateCondition(ColumnId column,
+                         core::Op op,
+                         base::Span<const Literal> literals);
+
+  // Whether at least as many rows are expected as `pool` has strings, so that a
+  // GLOB over them should match the whole pool first (see GlobMatch).
+  bool ShouldMatchPool(const StringPool& pool) const;
+
+  // The estimate of one row per group of `keys`.
+  std::optional<core::RowModel> EstimateGroups(
+      base::Span<const ColumnId> keys) const;
+
   // The column numbering the groups of `keys`, if the rows carry one.
-  std::optional<ColumnId> GroupNumbersOf(
-      const std::vector<ColumnId>& keys) const;
+  std::optional<ColumnId> GroupNumbersOf(base::Span<const ColumnId> keys) const;
 
   // Some rows were dropped by a step reading their order. Rows kept stay in
   // order, in batches which can be small, but a tree numbered before may now
@@ -122,6 +162,12 @@ struct OutputProperties {
 
   // The tree the rows are numbered as, if any.
   std::optional<Tree> tree;
+
+  // The columns no two rows hold the same value of, other than null.
+  std::vector<ColumnId> unique;
+
+  std::optional<core::RowModel> estimate;
+  std::vector<ColumnStats> stats;
 
   // The group number columns, which stay valid when rows are reordered.
   std::vector<GroupNumbers> group_numbers;
@@ -153,7 +199,7 @@ struct InputNeeds {
   struct TreeWalk {
     ColumnId node = 0;
     ColumnId parent = 0;
-    TreeDirection direction = TreeDirection::kUp;
+    TreeDirection direction = TreeUp{};
   };
 
   // Grouped by `grouped_by` and sorted by `sorted_by` within each group.
@@ -167,6 +213,9 @@ struct InputNeeds {
   std::vector<Type> types_then;
 
   bool full_batches = false;
+
+  // The stage the needs are for, as errors name it.
+  const char* stage = "";
 };
 
 // What it takes for an input to meet a node's needs, each step run in order
@@ -177,24 +226,28 @@ struct Sort {
   bool combine_first = false;
   // Only the first rows in order are read.
   std::optional<uint32_t> keep = std::nullopt;
+  const char* stage = "";
 };
 struct Group {
   std::vector<ColumnId> keys;
   std::vector<SortKey> sorted_by;
   ColumnId numbers = 0;
   bool combine_first = false;
+  const char* stage = "";
 };
 struct NumberTree {
   ColumnId node = 0;
   ColumnId parent = 0;
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
+  const char* stage = "";
 };
 struct WalkTree {
   ColumnId node_number = 0;
   ColumnId parent_number = 0;
-  TreeDirection direction = TreeDirection::kUp;
+  TreeDirection direction = TreeUp{};
   bool combine_first = false;
+  const char* stage = "";
 };
 struct CombineBatches {};
 struct Convert {
@@ -214,29 +267,36 @@ using InputStep = std::variant<input_step::Sort,
 // The value a condition tests with, for a column of storage `type` compared by
 // `op`, as planning decides it.
 struct PlannedParam {
-  enum class State : uint8_t {
-    // Not decided yet: the column's type is not known yet, or a rewrite has
-    // not planned the condition.
-    kUnplanned,
-    // The condition takes no value: IS [NOT] NULL.
-    kNone,
-    // `value`, cast from `literals` when the plan is built. With no literals,
-    // it matches no row.
-    kConstant,
-    // Cast from `literals`, a single external literal, when the plan's caller
-    // sets its literals: once per execution.
-    kExternal,
-    // Cast by each run from `literals`, a single bound param.
-    kBound,
-    // Moved into the physical plan by lowering.
-    kTaken,
-  };
+  // Not decided yet: the column's type is not known yet, or a rewrite has not
+  // planned the condition.
+  struct UnplannedParam {};
+  // The condition takes no value: IS [NOT] NULL.
+  struct NoParam {};
+  // `value`, cast from `literals` when the plan is built. With no literals, it
+  // matches no row.
+  struct ConstantParam {};
+  // Cast from `literals`, a single external literal, when the plan's caller
+  // sets its literals: once per execution.
+  struct ExternalParam {};
+  // Cast by each run from `literals`, a single bound param.
+  struct BoundParam {};
+  // Moved into the physical plan by lowering.
+  struct TakenParam {};
+  using State = base::TypeSet<UnplannedParam,
+                              NoParam,
+                              ConstantParam,
+                              ExternalParam,
+                              BoundParam,
+                              TakenParam>;
 
-  State state = State::kUnplanned;
+  State state{UnplannedParam{}};
   core::exec::ParamValue value;
   std::vector<Literal> literals;
   core::StorageType type{core::Int64{}};
   core::Op op{core::Eq{}};
+  // For GLOB: whether to match the pattern with every string in the pool before
+  // running.
+  bool match_pool = false;
 };
 
 // One input of a node, once planned.
@@ -250,13 +310,14 @@ struct PlannedInput {
 struct PlannedNode {
   std::vector<PlannedInput> inputs;
   // For a scan: which way it reads its rows.
-  core::exec::ReadDirection scan_direction =
-      core::exec::ReadDirection::kForwards;
+  core::exec::ReadDirection scan_direction = core::exec::Forwards{};
   OutputProperties output;
   // The programs of the expressions it computes, if any.
   std::vector<core::exec::ExprProgram> programs;
   // By condition, the value it tests with.
   std::vector<PlannedParam> params;
+  // For a join: which input it builds.
+  uint32_t build_input = 1;
   // The columns it added to the plan, which planning it again reuses.
   std::vector<ColumnId> new_columns;
   size_t new_columns_used = 0;
@@ -303,9 +364,15 @@ class DeriveContext {
   const LoweringContext& context_;
 };
 
+// An Int64 `ts`, grouped by `keys` and sorted by `ts` within each group.
+InputNeeds EventLaneNeeds(const char* stage,
+                          ColumnId ts,
+                          const std::vector<ColumnId>& keys);
+
 // What an interval operator needs of its input: Int64 `ts` and `dur`, grouped
 // by `keys` with group numbers, and sorted by `ts` within each group.
-InputNeeds IntervalLaneNeeds(ColumnId ts,
+InputNeeds IntervalLaneNeeds(const char* stage,
+                             ColumnId ts,
                              ColumnId dur,
                              const std::vector<ColumnId>& keys);
 

@@ -1205,13 +1205,36 @@ message EventLatency {
     enum VsyncIntervalType {
       VSYNC_INTERVAL_TYPE_UNSPECIFIED = 0;
       // VSync interval that the OS provided to Chrome for the current frame (or
-      // most recently before the current frame).
+      // most recently before the current frame), used because neither the
+      // previous frame nor the current frame had a deadline-derived VSync
+      // interval.
       CURRENT_OS_PROVIDED = 1;
       // VSync interval which Chrome derived from possible deadlines for the
-      // previous frame.
+      // previous frame, used because only the previous frame had a
+      // deadline-derived VSync interval (but the current frame did not, which
+      // is very unlikely in practice). In Chrome M154-M160, the previous
+      // frame's deadline-derived interval was always used regardless of the
+      // current frame's interval.
       PREVIOUS_DEADLINE_DERIVED = 2;
+      // VSync interval which Chrome derived from possible deadlines for the
+      // current frame, used because only the current frame had a
+      // deadline-derived VSync interval (e.g. the first frame in a scroll).
+      CURRENT_DEADLINE_DERIVED = 3;
+      // VSync interval which Chrome derived from possible deadlines for both
+      // the previous and current frames, which were equal.
+      BOTH_DEADLINE_DERIVED_EQUAL = 4;
+      // VSync interval which Chrome derived from possible deadlines for the
+      // previous frame, used because both the previous and current frames had a
+      // deadline-derived VSync interval and the previous frame's was strictly
+      // greater (e.g. a refresh rate increase).
+      BOTH_DEADLINE_DERIVED_PREVIOUS_GREATER = 5;
+      // VSync interval which Chrome derived from possible deadlines for the
+      // current frame, used because both the previous and current frames had a
+      // deadline-derived VSync interval and the current frame's was strictly
+      // greater (e.g. a refresh rate decrease).
+      BOTH_DEADLINE_DERIVED_CURRENT_GREATER = 6;
     }
-    // LINT.ThenChange(//cc/metrics/scroll_jank_v4_result.h:ScrollJankV4Result.VsyncIntervalType)
+    // LINT.ThenChange(//cc/metrics/scroll_jank_v4_result.h:VsyncIntervalType)
     optional VsyncIntervalType vsync_interval_type = 15;
   }
 
@@ -2956,6 +2979,7 @@ message InputTransferHandler {
     POSITIVE_EVENT_AND_DOWN_TIME_DELTA = 17;
     XR_IS_ACTIVE = 18;
     HAS_ACTIVE_TOUCH_INTERCEPTORS = 19;
+    UNBOUNDED_SURFACE_ACTIVE = 20;
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:TransferInputToVizResult)
   optional TransferInputToVizResult transfer_result = 1;
@@ -3246,11 +3270,54 @@ message AndroidDeadlineDerivedIntervalCalculation {
   optional int64 deadline_derived_interval_us = 5;
 }
 
+// Structured error fields extracted from NetLog events emitted via
+// `net::TraceNetLogObserver` so filtered traces retain error codes even when
+// untyped debug annotations are stripped.
+message ChromeNetLogEvent {
+  // Chromium `net::Error` code (negative on error; `OK` (0) is omitted; see
+  // `//net/base/net_error_list.h`). Uses `sint32` for compact ZigZag encoding
+  // of negative values.
+  optional sint32 net_error = 1;
+
+  // QUIC error code (`quic::QuicErrorCode`, see
+  // `//net/third_party/quiche/src/quiche/quic/core/quic_error_codes.h`).
+  optional int32 quic_error = 2;
+
+  // Operating system error code (such as POSIX `errno`, Windows `WSAError`, or
+  // `getaddrinfo()` return codes, which may be negative on some platforms).
+  optional sint32 os_error = 3;
+
+  // For QUIC connection close events, true if the close was initiated by the
+  // peer and false if initiated locally.
+  optional bool quic_close_from_peer = 4;
+
+  // QUIC stream reset or stop-sending error code
+  // (`quic::QuicRstStreamErrorCode`, see
+  // `//net/third_party/quiche/src/quiche/quic/core/quic_error_codes.h`).
+  optional int32 quic_rst_stream_error = 5;
+
+  // BoringSSL `SSL_get_error()` code (`SSL_ERROR_*`; `SSL_ERROR_NONE` (0) is
+  // omitted; see `//third_party/boringssl/src/include/openssl/ssl.h`).
+  optional int32 ssl_error = 6;
+
+  // Bitmask of `net::CertStatus` flags (0 is omitted; see
+  // `//net/cert/cert_status_flags_list.h`).
+  optional uint32 cert_status = 7;
+
+  // Chromium `net::Error` code from querying local or peer TCP socket addresses
+  // (negative on error; `OK` (0) is omitted).
+  optional sint32 get_address_net_error = 8;
+
+  // Chromium `net::Error` code from DNS or service-endpoint resolution
+  // (negative on error; `OK` (0) is omitted).
+  optional sint32 resolve_error = 9;
+}
+
 message ChromeTrackEvent {
   reserved 1045;
 
   // Extension range for Chrome: 1000-1999
-  // Next ID: 1089
+  // Next ID: 1090
   extend TrackEvent {
     optional ChromeAppState chrome_app_state = 1000;
 
@@ -3443,5 +3510,7 @@ message ChromeTrackEvent {
 
     optional AndroidDeadlineDerivedIntervalCalculation
         android_deadline_derived_interval_calculation = 1088;
+
+    optional ChromeNetLogEvent chrome_net_log_event = 1089;
   }
 }

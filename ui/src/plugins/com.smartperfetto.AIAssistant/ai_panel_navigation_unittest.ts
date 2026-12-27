@@ -2332,6 +2332,39 @@ describe('AIPanel page-scoped backend connection', () => {
     sessionStorage.clear();
   });
 
+  it('shows pending upload only while connecting and records one ready greeting', () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    resetAISharedState();
+    const panel = createMutableTestPanel() as any;
+    const source = {
+      type: 'ARRAY_BUFFER',
+      buffer: new ArrayBuffer(3),
+      title: 'pending.trace',
+    } as const;
+    panel.trace = {
+      traceInfo: {traceTitle: source.title, start: 0n, end: 10n, source},
+      selection: {selection: {kind: 'empty'}},
+    };
+    panel.engine = {mode: 'WASM'};
+    panel.postWindowHeartbeat = vi.fn();
+    const sourceKey = backendUploadSourceKey(source);
+    const identity = {
+      sourceKey,
+      backendIdentityKey: getBackendUploadIdentityKey(panel.state.settings.backendUrl, sourceKey),
+    };
+    setBackendUploadState({...identity, state: 'uploading'});
+    panel.handleTraceChange();
+    expect(panel.state.messages).toHaveLength(0);
+    expect(findVNodesByClass(panel.view({attrs: {}}), 'ai-connecting-indicator')).toHaveLength(1);
+
+    setBackendUploadState({...identity, state: 'ready', traceId: 'trace-ready'});
+    expect(panel.state.backendTraceId).toBe('trace-ready');
+    expect(panel.state.messages).toHaveLength(1);
+    expect(panel.state.messages[0].content).toContain('Trace 已连接');
+    expect(findVNodesByClass(panel.view({attrs: {}}), 'ai-connecting-indicator')).toHaveLength(0);
+  });
+
   it('does not attach an OIDC upload candidate before the page connection is ready', () => {
     window.__SMARTPERFETTO_CONFIG__ = {oidcEnabled: true};
     window.__SMARTPERFETTO_AUTH_SESSION__ = {
@@ -2479,6 +2512,8 @@ describe('AIPanel page-scoped backend connection', () => {
     const textarea = findVNodeById(tree, 'ai-input');
 
     expect(panel.state.backendTraceId).toBeNull();
+    expect(findVNodesByClass(tree, 'ai-connecting-indicator')).toHaveLength(1);
+    expect(findVNodesByClass(tree, 'ai-rpc-dialog')).toHaveLength(0);
     expect(textarea === undefined || textarea.attrs?.disabled === true).toBe(true);
   });
 

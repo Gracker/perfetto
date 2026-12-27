@@ -17,6 +17,7 @@
 #include "src/trace_processor/importers/proto/graphics_event_module.h"
 
 #include <cstdint>
+#include <optional>
 #include <utility>
 
 #include "perfetto/ext/base/flat_hash_map.h"
@@ -32,6 +33,7 @@
 
 #include "protos/perfetto/common/gpu_counter_descriptor.pbzero.h"
 #include "protos/perfetto/trace/gpu/gpu_counter_event.pbzero.h"
+#include "protos/perfetto/trace/gpu/gpu_interned_data.pbzero.h"
 #include "protos/perfetto/trace/interned_data/interned_data.pbzero.h"
 #include "protos/perfetto/trace/trace_packet.pbzero.h"
 #include "protos/third_party/android/frameworks/native/tracing/frameworks_native_trace_packet.pbzero.h"
@@ -53,6 +55,7 @@ GraphicsEventModule::GraphicsEventModule(
       parser_(context),
       frame_parser_(context),
       frame_timeline_parser_(context),
+      vulkan_memory_tracker_(context),
       counter_id_key_id_(context->storage->InternString("counter_id")),
       counter_name_key_id_(context->storage->InternString("counter_name")) {
   RegisterForField(FrameworksNativeTracePacket::kFrameTimelineEventFieldNumber);
@@ -63,6 +66,10 @@ GraphicsEventModule::GraphicsEventModule(
   RegisterForField(TracePacket::kGraphicsFrameEventFieldNumber);
   RegisterForField(TracePacket::kVulkanMemoryEventFieldNumber);
   RegisterForField(TracePacket::kVulkanApiEventFieldNumber);
+  RegisterForInternedDataField(
+      protos::pbzero::GpuInternedData::kGpuGraphsFieldNumber);
+  RegisterForInternedDataField(
+      protos::pbzero::GpuInternedData::kGpuGraphNodesFieldNumber);
 }
 
 GraphicsEventModule::~GraphicsEventModule() = default;
@@ -126,6 +133,10 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
 
     GpuCounterDescriptor::Decoder desc(interned->counter_descriptor());
     auto gpu_id = interned->gpu_id();
+    std::optional<uint32_t> gpu_domain_id;
+    if (interned->has_gpu_domain_id()) {
+      gpu_domain_id = interned->gpu_domain_id();
+    }
     auto group_metadata = parser_.BuildGroupMetadata(desc);
 
     base::FlatHashMap<uint32_t, GpuCounterSequenceState::CounterTrackInfo>
@@ -136,7 +147,8 @@ void GraphicsEventModule::TokenizeGpuCounterEvent(
       if (!spec.has_counter_id() || !spec.has_name()) {
         continue;
       }
-      auto track_id = parser_.InternGpuCounterTrack(gpu_id, spec);
+      auto track_id =
+          parser_.InternGpuCounterTrack(gpu_id, spec, gpu_domain_id);
       if (counter_id_to_track.Insert(spec.counter_id(), track_id).second) {
         parser_.InsertCounterGroups(track_id, spec, group_metadata);
       }
@@ -246,7 +258,7 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
           args.ts, args.field.Cast<TracePacket::kGraphicsFrameEvent>());
       return;
     case TracePacket::kVulkanMemoryEventFieldNumber:
-      parser_.ParseVulkanMemoryEvent(
+      vulkan_memory_tracker_.ParseVulkanMemoryEvent(
           args.data.sequence_state.get(),
           args.field.Cast<TracePacket::kVulkanMemoryEvent>());
       return;
@@ -259,6 +271,21 @@ void GraphicsEventModule::ParseField(const ParseFieldArgs& args) {
           args.ts, args.field.Cast<TracePacket::kGpuMemTotalEvent>());
       return;
   }
+}
+
+void GraphicsEventModule::OnInternedData(
+    uint32_t packet_sequence_id,
+    const RefPtr<PacketSequenceStateGeneration>& state) {
+  parser_.OnGpuGraphInternedData(packet_sequence_id, state);
+}
+
+void GraphicsEventModule::OnIncrementalStateCleared(
+    uint32_t packet_sequence_id) {
+  parser_.OnIncrementalStateCleared(packet_sequence_id);
+}
+
+void GraphicsEventModule::OnEventsFullyExtracted() {
+  parser_.OnEventsFullyExtracted();
 }
 
 }  // namespace perfetto::trace_processor

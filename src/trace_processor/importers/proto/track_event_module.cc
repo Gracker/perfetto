@@ -42,7 +42,10 @@ TrackEventModule::TrackEventModule(ProtoImporterModuleContext* module_context,
                                    TraceProcessorContext* context)
     : ProtoImporterModule(module_context),
       track_event_tracker_(new TrackEventTracker(context)),
-      tokenizer_(module_context, context, track_event_tracker_.get()),
+      tokenizer_(module_context,
+                 context,
+                 track_event_tracker_.get(),
+                 &extension_parser_context_),
       parser_(&extension_parser_context_, context, track_event_tracker_.get()) {
   RegisterForField(TracePacket::kTrackEventRangeOfInterestFieldNumber);
   RegisterForField(TracePacket::kTrackDescriptorFieldNumber);
@@ -104,6 +107,7 @@ void TrackEventModule::OnFirstPacketOnSequence(uint32_t packet_sequence_id) {
 
 void TrackEventModule::OnEventsFullyExtracted() {
   parser_.OnEventsFullyExtracted();
+  track_event_tracker_->OnEventsFullyExtracted(extension_parser_context_);
 }
 
 }  // namespace perfetto::trace_processor

@@ -16,20 +16,55 @@
 
 #include "src/trace_processor/core/exec/operator.h"
 
+#include <cstdint>
+#include <string_view>
+#include <utility>
+
+#include "perfetto/base/status.h"
+#include "src/trace_processor/core/exec/row_batch.h"
+
 namespace perfetto::trace_processor::core::exec {
 
-OperatorState::~OperatorState() = default;
+OperatorState::OperatorState(Context& context) : context_(&context) {}
 
-void OperatorState::EndHeldRuns() {
-  EndRuns(*held_);
+OperatorState* Transform::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
 }
 
-void OperatorState::AddHeld(void* where, void (*end_run)(void*)) {
-  registry().held.push_back({where, end_run});
+OperatorState* Operator::MakeState(Context& context) const {
+  return context.NewState<OperatorState>();
 }
 
-Operator::~Operator() = default;
-Source::~Source() = default;
-Transform::~Transform() = default;
+void OperatorState::Fail(base::Status status) {
+  if (!status.ok()) {
+    context_->Fail(std::move(status));
+  }
+}
+
+bool OperatorState::failed() const {
+  return context_->failed();
+}
+
+void Restart(const Source& source, OperatorState& state) {
+  Context& context = state.context();
+  context.EndRun();
+  context.StartRun();
+  source.Rewind(state);
+}
+
+// Defined out of line so that Source's vtable is emitted in one object file.
+bool Source::HasInPlace() const {
+  return false;
+}
+
+base::Status KeyTypeError(std::string_view stage, uint32_t key) {
+  return base::ErrStatus("%.*s: key %u must be a column holding one type",
+                         static_cast<int>(stage.size()), stage.data(), key + 1);
+}
+
+base::Status OverflowError(std::string_view stage) {
+  return base::ErrStatus("%.*s: integer overflow",
+                         static_cast<int>(stage.size()), stage.data());
+}
 
 }  // namespace perfetto::trace_processor::core::exec

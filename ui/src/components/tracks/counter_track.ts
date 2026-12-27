@@ -15,9 +15,10 @@
 import m from 'mithril';
 import {valueIfAllEqual} from '../../base/array_utils';
 import {assertUnreachable} from '../../base/assert';
-import {searchSegment} from '../../base/binary_search';
+import {search, searchSegment} from '../../base/binary_search';
 import {HSLColor} from '../../base/color';
 import type {Point2D} from '../../base/geom';
+import {clamp} from '../../base/math_utils';
 import {formatNumber} from '../../base/number_format';
 import {
   type CancellationSignal,
@@ -26,8 +27,10 @@ import {
   AtomicTaskQueue,
 } from '../../base/async_memo';
 import {Icons} from '../../base/semantic_icons';
-import {type duration, type time, Time} from '../../base/time';
+import {Duration, type duration, type time, Time} from '../../base/time';
 import type {TimeScale} from '../../base/time_scale';
+import type {TrackEventDetailsPanel} from '../../public/details_panel';
+import type {TrackEventDetails} from '../../public/selection';
 import type {Trace} from '../../public/trace';
 import type {
   TrackMouseEvent,
@@ -36,7 +39,13 @@ import type {
   TrackSetting,
   TrackSettingDescriptor,
 } from '../../public/track';
-import {NUM} from '../../trace_processor/query_result';
+import {SourceDataset} from '../../trace_processor/dataset';
+import {
+  LONG,
+  LONG_NULL,
+  NUM,
+  NUM_NULL,
+} from '../../trace_processor/query_result';
 import {
   createPerfettoTable,
   createVirtualTable,
@@ -44,6 +53,7 @@ import {
 import {MenuItem} from '../../widgets/menu';
 import {checkerboardExcept} from '../checkerboard';
 import {BufferedBounds} from './buffered_bounds';
+import {CounterDetailsPanel} from './counter_details_panel';
 import {RangeSharer} from './range_sharer';
 
 export type ChartHeightSize = 1 | 2 | 4 | 8 | 16 | 32;
@@ -57,16 +67,16 @@ interface Limits {
 
 interface MipmapTableResult extends AsyncDisposable {
   readonly tableName: string; // The name of the virtual table containing the mipmap data which can be used in SQL queries.
-  readonly globalLimits: Limits; // Min and max values across all samples.
+  readonly globalLimits?: Limits; // Min and max values across all samples, or undefined when there are no finite samples.
 }
 
 interface DataFrame {
   readonly start: time; // Start time of the dataframe
   readonly end: time; // End time of the dataframe
-  readonly limits: Limits; // Min and max values within the dataframe
+  readonly limits?: Limits; // Min and max values within the dataframe, or undefined when all samples are NULL / empty.
   // Global limits of the table this frame was loaded from. While a rebuilt
   // table's data loads, the previous frame is drawn with its own limits.
-  readonly globalLimits: Limits;
+  readonly globalLimits?: Limits;
   readonly timestampsRel: Float32Array; // Timestamps relative to dataStart
   readonly timestampsRelNext: Float32Array; // Timestamps of next sample relative to dataStart
   readonly minDisplayValues: Float32Array; // Min value within each bucket
@@ -84,6 +94,8 @@ interface HoverState {
 const BUCKETS_PER_PIXEL = 2;
 const TRACK_HEIGHT_PX = 40;
 const TRACK_PADDING = 2; // px gap between waveform peak/trough and track edge
+const SELECTION_LINE_WIDTH = 3;
+const SELECTION_DOT_RADIUS = 3;
 
 const CHART_HEIGHT_LABELS: [string, ChartHeightSize][] = [
   ['Small (1x)', 1],
@@ -300,6 +312,12 @@ export interface CounterTrackAttrs {
   /** Optional end timestamp past which the counter stops rendering. */
   readonly endTs?: time;
 
+  /**
+   * Set if sqlSource also exposes a unique `id` for each sample. Samples can
+   * then be selected by clicking them, and stepped through with ',' and '.'.
+   */
+  readonly selectable?: boolean;
+
   /** Optional lifecycle callback, called once before the first render. */
   onInit?(): Promise<void>;
 }
@@ -319,6 +337,7 @@ export class CounterTrack implements TrackRenderer {
   private readonly getSqlSource: () => string;
   private readonly rangeSharer: RangeSharer;
   private readonly onInitFn?: () => Promise<void>;
+  private readonly selectable: boolean;
 
   // Mutable display settings (changed via the settings menu)
   protected yMode: YMode;
@@ -328,7 +347,7 @@ export class CounterTrack implements TrackRenderer {
   private chartHeightSize: ChartHeightSize;
 
   // Immutable display options (set from attrs)
-  private readonly endTs?: time;
+  protected readonly endTs?: time;
   private readonly _unit?: string;
   private readonly _rateUnit?: string;
   private readonly yOverrideMaximum?: number;
@@ -358,6 +377,7 @@ export class CounterTrack implements TrackRenderer {
       yOverrideMinimum,
       yRangeSharingKey,
       endTs,
+      selectable = false,
       onInit,
     } = attrs;
     this.trace = trace;
@@ -377,6 +397,7 @@ export class CounterTrack implements TrackRenderer {
     this.endTs = endTs;
     this.rangeSharer = RangeSharer.getRangeSharer(trace);
     this.onInitFn = onInit;
+    this.selectable = selectable;
   }
 
   // -- Static factory methods --
@@ -570,7 +591,11 @@ export class CounterTrack implements TrackRenderer {
     }
 
     const hover = this.hover;
-    if (hover !== undefined && count >= 1) {
+    if (
+      hover !== undefined &&
+      count >= 1 &&
+      Number.isFinite(hover.lastDisplayValue)
+    ) {
       ctx.fillStyle = `hsl(${hue}, 45%, 75%)`;
       ctx.strokeStyle = `hsl(${hue}, 45%, 45%)`;
 
@@ -608,6 +633,10 @@ export class CounterTrack implements TrackRenderer {
       }
     }
 
+    this.drawSelection(trackCtx, data, (value) =>
+      Math.round(padTop + drawHeight - ((value - yMin) / yRange) * drawHeight),
+    );
+
     // Write the Y range labels.
     ctx.font = '10px Roboto Condensed';
     ctx.textAlign = 'left';
@@ -644,7 +673,12 @@ export class CounterTrack implements TrackRenderer {
 
   onMouseMove({x, y, timescale}: TrackMouseEvent) {
     const newHover = this.findSampleAtPos({x, y}, timescale);
-    if (JSON.stringify(newHover) !== JSON.stringify(this.hover)) {
+    const prev = this.hover;
+    if (
+      newHover?.lastDisplayValue !== prev?.lastDisplayValue ||
+      newHover?.tsRel !== prev?.tsRel ||
+      newHover?.tsEndRel !== prev?.tsEndRel
+    ) {
       m.redraw();
     }
     this.hover = newHover;
@@ -664,6 +698,117 @@ export class CounterTrack implements TrackRenderer {
       (v, unit) => `${v.toLocaleString()}${unit}`,
     );
     return m('.pf-track__tooltip', text);
+  }
+
+  // The samples with their ids (`id`, `ts` and `value`), for selection and
+  // ',' / '.'. Subclasses override this to provide their own.
+  getDataset(): SourceDataset | undefined {
+    if (!this.selectable) return undefined;
+    return new SourceDataset({
+      schema: {id: NUM, ts: LONG, value: NUM},
+      src: this.sqlSource,
+    });
+  }
+
+  onMouseClick({x, timescale}: TrackMouseEvent): boolean {
+    const dataset = this.getDataset();
+    const schema = {id: NUM, ts: LONG, value: NUM_NULL};
+    if (dataset === undefined || !dataset.implements(schema)) {
+      return false;
+    }
+    const time = timescale.pxToHpTime(x).toTime('floor');
+    if (this.endTs !== undefined && time >= this.endTs) {
+      return false;
+    }
+    this.engine
+      .query(
+        `
+        SELECT id, value
+        FROM (${dataset.query(schema)})
+        WHERE ts <= ${time}
+        ORDER BY ts DESC
+        LIMIT 1
+      `,
+      )
+      .then((result) => {
+        const row = result.maybeFirstRow({id: NUM, value: NUM_NULL});
+        // Before the first sample or in a NULL gap, there's nothing to select.
+        if (row === undefined || row.value === null) {
+          this.trace.selection.clearSelection();
+          return;
+        }
+        this.trace.selection.selectTrackEvent(this.uri, row.id);
+      });
+    return true;
+  }
+
+  async getSelectionDetails(
+    id: number,
+  ): Promise<TrackEventDetails | undefined> {
+    const dataset = this.getDataset();
+    if (dataset === undefined || !dataset.implements({id: NUM, ts: LONG})) {
+      return undefined;
+    }
+
+    if (dataset.implements({dur: LONG})) {
+      const res = await this.engine.query(`
+        SELECT ts, dur
+        FROM (${dataset.query({id: NUM, ts: LONG, dur: LONG})})
+        WHERE id = ${id}
+      `);
+      const row = res.maybeFirstRow({ts: LONG, dur: LONG});
+      if (row === undefined) return undefined;
+      return {ts: Time.fromRaw(row.ts), dur: Duration.fromRaw(row.dur)};
+    }
+
+    // Without a dur column, a sample lasts until the next one.
+    const res = await this.engine.query(`
+      WITH
+        src AS (${dataset.query({id: NUM, ts: LONG})}),
+        cur AS (SELECT ts AS leftTs FROM src WHERE id = ${id})
+      SELECT
+        leftTs,
+        (
+          SELECT ts
+          FROM src
+          WHERE ts > cur.leftTs
+          ORDER BY ts ASC
+          LIMIT 1
+        ) AS rightTs
+      FROM cur
+    `);
+    const row = res.maybeFirstRow({leftTs: LONG, rightTs: LONG_NULL});
+    if (row === undefined) return undefined;
+    const ts = Time.fromRaw(row.leftTs);
+    // The last sample lasts until endTs, if any; otherwise it did not end.
+    const end = row.rightTs !== null ? Time.fromRaw(row.rightTs) : this.endTs;
+    return {ts, dur: end !== undefined ? end - ts : -1n};
+  }
+
+  detailsPanel(): TrackEventDetailsPanel | undefined {
+    const dataset = this.getDataset();
+    const schema = {id: NUM, ts: LONG, value: NUM};
+    if (dataset === undefined || !dataset.implements(schema)) {
+      return undefined;
+    }
+    const query = dataset.implements({arg_set_id: NUM_NULL})
+      ? dataset.query({...schema, arg_set_id: NUM_NULL})
+      : `SELECT *, NULL AS arg_set_id FROM (${dataset.query(schema)})`;
+    return new CounterDetailsPanel(
+      this.trace,
+      this.getTrackName(),
+      this.unit,
+      this.rateUnit,
+      query,
+    );
+  }
+
+  protected getTrackName(): string {
+    // Some tracks, like debug tracks, exist only as pinned tracks.
+    const ws = this.trace.currentWorkspace;
+    const node =
+      ws.getTrackByUri(this.uri) ?? ws.pinnedTracksNode.getTrackByUri(this.uri);
+    return node?.name ?? this.uri;
   }
 
   // -- Private methods --
@@ -687,7 +832,13 @@ export class CounterTrack implements TrackRenderer {
 
     const tsRel = data.timestampsRel[left];
     const lastDisplayValue = data.lastDisplayValuesF64[left];
-    if (tsRel === undefined || lastDisplayValue === undefined) return undefined;
+    if (
+      tsRel === undefined ||
+      lastDisplayValue === undefined ||
+      Number.isNaN(lastDisplayValue)
+    ) {
+      return undefined;
+    }
 
     return {
       tsRel,
@@ -701,9 +852,72 @@ export class CounterTrack implements TrackRenderer {
     };
   }
 
+  // Highlights the selected sample if the track draws it.
+  private drawSelection(
+    {ctx, size, timescale, colors}: TrackRenderContext,
+    data: DataFrame,
+    valueToY: (value: number) => number,
+  ): void {
+    const selection = this.trace.selection.selection;
+    if (selection.kind !== 'track_event' || selection.trackUri !== this.uri) {
+      return;
+    }
+
+    const {ts, dur = 0n} = selection;
+    let end = dur > 0n ? Time.add(ts, dur) : this.endTs;
+    if (end !== undefined && this.endTs !== undefined) {
+      end = Time.min(end, this.endTs);
+    }
+
+    // Not in the loaded data, e.g. while it loads after a jump.
+    const from = Time.max(ts, data.start);
+    const to = end !== undefined ? Time.min(end, data.end) : data.end;
+    if (from >= to) return;
+
+    // A step starts at the last sample of its bucket, so the sample is drawn
+    // only if a step starts exactly at it (zoomed out, it can be merged with
+    // the samples after it). Round like the float32 timestampsRel to compare.
+    const tsRel = Math.fround(Number(from - data.start));
+    const i = search(data.timestampsRel, tsRel);
+    if (i === -1 || data.timestampsRel[i] !== tsRel) return;
+
+    const xStart = Math.floor(timescale.timeToPx(ts));
+    const xEnd =
+      end !== undefined ? Math.floor(timescale.timeToPx(end)) : size.width;
+    // Keep the line inside the track when the value is at its top or bottom.
+    const y = clamp(
+      valueToY(data.lastDisplayValuesF64[i]!),
+      SELECTION_LINE_WIDTH / 2,
+      this.getHeight() - SELECTION_LINE_WIDTH / 2,
+    );
+
+    ctx.strokeStyle = colors.COLOR_TIMELINE_OVERLAY;
+    ctx.fillStyle = colors.COLOR_TIMELINE_OVERLAY;
+
+    const left = Math.max(0, xStart);
+    const right = Math.min(size.width, xEnd);
+    if (right > left) {
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(right, y);
+      ctx.lineWidth = SELECTION_LINE_WIDTH;
+      ctx.stroke();
+      ctx.lineWidth = 1;
+    }
+
+    if (
+      xStart >= -SELECTION_DOT_RADIUS &&
+      xStart <= size.width + SELECTION_DOT_RADIUS
+    ) {
+      ctx.beginPath();
+      ctx.arc(xStart, y, SELECTION_DOT_RADIUS, 0, 2 * Math.PI);
+      ctx.fill();
+    }
+  }
+
   private useData(
     trackCtx: TrackRenderContext,
-  ): {counters: DataFrame; limits: Limits} | undefined {
+  ): {counters: DataFrame; limits?: Limits} | undefined {
     const {size, visibleWindow} = trackCtx;
 
     // Step 0: Call onInit with a constant key
@@ -783,9 +997,9 @@ export class CounterTrack implements TrackRenderer {
   // Compute the range of values to display and range label.
   private computeYRange(
     // Global min/max across the entire counter track (all data).
-    globalLimits: Limits,
+    globalLimits: Limits | undefined,
     // Min/max of display values in the currently visible viewport.
-    viewportLimits: Limits,
+    viewportLimits: Limits | undefined,
   ): {
     yMin: number;
     yMax: number;
@@ -798,47 +1012,61 @@ export class CounterTrack implements TrackRenderer {
       yOverrideMinimum: overrideYMin,
     } = this;
 
-    let yMin = globalLimits.min;
-    let yMax = globalLimits.max;
+    const limits = yRange === 'viewport' ? viewportLimits : globalLimits;
+    const sharingConfig = {
+      yRangeSharingKey: this.yRangeSharingKey,
+      yMode: this.yMode,
+      yDisplay: this.yDisplay,
+      chartHeightSize: this.chartHeightSize,
+    };
 
-    if (yRange === 'viewport') {
-      const {min, max} = viewportLimits;
-      yMin = min;
-      yMax = max;
-    }
+    let yMin: number;
+    let yMax: number;
 
-    if (yDisplay === 'zero') {
-      yMin = Math.min(0, yMin);
-      yMax = Math.max(0, yMax);
-    }
-
-    if (overrideYMax !== undefined) {
-      yMax = Math.max(overrideYMax, yMax);
-    }
-
-    if (overrideYMin !== undefined) {
-      yMin = Math.min(overrideYMin, yMin);
-    }
-
-    if (yRangeRounding === 'human_readable') {
-      if (yDisplay === 'log') {
-        yMax = Math.log(roundUp(Math.exp(yMax)));
-        yMin = Math.log(roundDown(Math.exp(yMin)));
-      } else {
-        yMax = roundUp(yMax);
-        yMin = roundDown(yMin);
+    if (limits === undefined) {
+      // No finite samples in this track/viewport. Avoid contributing a
+      // synthetic [0, 0] to RangeSharer (which would pull sibling minmax/log
+      // tracks toward 0), while still adopting an existing shared range.
+      const shared = this.rangeSharer.getRange(sharingConfig);
+      yMin = shared?.[0] ?? 0;
+      yMax = shared?.[1] ?? 0;
+      if (overrideYMax !== undefined) {
+        yMax =
+          shared !== undefined ? Math.max(overrideYMax, yMax) : overrideYMax;
       }
-    }
+      if (overrideYMin !== undefined) {
+        yMin =
+          shared !== undefined ? Math.min(overrideYMin, yMin) : overrideYMin;
+      }
+    } else {
+      yMin = limits.min;
+      yMax = limits.max;
 
-    [yMin, yMax] = this.rangeSharer.share(
-      {
-        yRangeSharingKey: this.yRangeSharingKey,
-        yMode: this.yMode,
-        yDisplay: this.yDisplay,
-        chartHeightSize: this.chartHeightSize,
-      },
-      [yMin, yMax],
-    );
+      if (yDisplay === 'zero') {
+        yMin = Math.min(0, yMin);
+        yMax = Math.max(0, yMax);
+      }
+
+      if (overrideYMax !== undefined) {
+        yMax = Math.max(overrideYMax, yMax);
+      }
+
+      if (overrideYMin !== undefined) {
+        yMin = Math.min(overrideYMin, yMin);
+      }
+
+      if (yRangeRounding === 'human_readable') {
+        if (yDisplay === 'log') {
+          yMax = Math.log(roundUp(Math.exp(yMax)));
+          yMin = Math.log(roundDown(Math.exp(yMin)));
+        } else {
+          yMax = roundUp(yMax);
+          yMin = roundDown(yMin);
+        }
+      }
+
+      [yMin, yMax] = this.rangeSharer.share(sharingConfig, [yMin, yMax]);
+    }
 
     // A constant series has an empty range, which would divide by zero when
     // scaling values to pixels. Fall back to a range including zero instead.
@@ -908,16 +1136,30 @@ export class CounterTrack implements TrackRenderer {
     }
   }
 
-  // The underlying table has `ts` and `value` columns.
-  private getValueExpression(): string {
+  // Returns the SQL query feeding the counter mipmap table. The underlying
+  // sqlSource has `ts` and `value` columns.
+  private getMipmapSourceQuery(sqlSource: string): string {
     const {yMode, yDisplay} = this;
-    const valueExpr = counterValueExpression(yMode);
+    const rawQuery = `
+      SELECT
+        ts,
+        ${counterValueExpression(yMode)} AS value
+      FROM (${sqlSource})
+    `;
 
     if (yDisplay === 'log') {
-      return `ifnull(ln(${valueExpr}), 0)`;
-    } else {
-      return valueExpr;
+      // Preserve NULL samples as gaps instead of mapping ln(NULL) to 0.
+      return `
+        SELECT
+          ts,
+          CASE
+            WHEN value IS NULL THEN NULL
+            ELSE ifnull(ln(value), 0)
+          END AS value
+        FROM (${rawQuery})
+      `;
     }
+    return rawQuery;
   }
 
   // Compute bucket size for a given time span and pixel width
@@ -938,10 +1180,7 @@ export class CounterTrack implements TrackRenderer {
     const table = await createVirtualTable({
       engine: this.engine,
       using: `__intrinsic_counter_mipmap((
-        SELECT
-          ts,
-          ${this.getValueExpression()} AS value
-        FROM (${sqlSource})
+        ${this.getMipmapSourceQuery(sqlSource)}
       ))`,
     });
 
@@ -959,13 +1198,40 @@ export class CounterTrack implements TrackRenderer {
     `);
 
     const limits = limitsQuery.maybeFirstRow({
-      min: NUM,
-      max: NUM,
+      min: NUM_NULL,
+      max: NUM_NULL,
     });
+    let globalLimits: Limits | undefined =
+      limits !== undefined && limits.min !== null && limits.max !== null
+        ? {min: limits.min, max: limits.max}
+        : undefined;
+
+    // If any sample is +/-Infinity, exclude infinities so the Y-axis scales to
+    // the finite values instead of collapsing them to a flat line.
+    if (
+      globalLimits !== undefined &&
+      (!Number.isFinite(globalLimits.min) || !Number.isFinite(globalLimits.max))
+    ) {
+      const finiteLimitsQuery = await this.engine.query(`
+        SELECT MIN(value) AS min, MAX(value) AS max
+        FROM (${this.getMipmapSourceQuery(sqlSource)})
+        WHERE value > -9e999 AND value < 9e999
+      `);
+      const finiteLimits = finiteLimitsQuery.maybeFirstRow({
+        min: NUM_NULL,
+        max: NUM_NULL,
+      });
+      globalLimits =
+        finiteLimits !== undefined &&
+        finiteLimits.min !== null &&
+        finiteLimits.max !== null
+          ? {min: finiteLimits.min, max: finiteLimits.max}
+          : undefined;
+    }
 
     return {
       tableName: table.name,
-      globalLimits: {min: limits?.min ?? 0, max: limits?.max ?? 0},
+      globalLimits,
       [Symbol.asyncDispose]: async () => {
         await table[Symbol.asyncDispose]();
       },
@@ -992,10 +1258,7 @@ export class CounterTrack implements TrackRenderer {
         maxDisplayValues: new Float32Array(0),
         lastDisplayValues: new Float32Array(0),
         lastDisplayValuesF64: new Float64Array(0),
-        limits: {
-          min: 0,
-          max: 0,
-        },
+        limits: undefined,
         globalLimits: table.globalLimits,
       };
     }
@@ -1015,12 +1278,15 @@ export class CounterTrack implements TrackRenderer {
 
     if (signal.isCancelled) throw TASK_CANCELLED;
 
-    const cols = queryRes.decodeColumns({
-      tsRel: NUM,
-      minDisplayValue: NUM,
-      maxDisplayValue: NUM,
-      lastDisplayValue: NUM,
-    });
+    const cols = queryRes.decodeColumns(
+      {
+        tsRel: NUM,
+        minDisplayValue: NUM,
+        maxDisplayValue: NUM,
+        lastDisplayValue: NUM,
+      },
+      {nullAsNaN: true},
+    );
     const tsRelCol = cols.tsRel;
     const minCol = cols.minDisplayValue;
     const maxCol = cols.maxDisplayValue;
@@ -1032,12 +1298,26 @@ export class CounterTrack implements TrackRenderer {
     const maxDisplayValues = new Float32Array(maxCol);
     const lastDisplayValues = new Float32Array(lastCol);
 
-    let min = 0;
-    let max = 0;
+    let min = Infinity;
+    let max = -Infinity;
     for (let row = 0; row < numRows; row++) {
-      min = Math.min(min, minCol[row]!);
-      max = Math.max(max, maxCol[row]!);
+      const rowMin = minCol[row];
+      const rowMax = maxCol[row];
+      const rowLast = lastCol[row];
+      if (rowMin !== undefined && Number.isFinite(rowMin)) {
+        min = Math.min(min, rowMin);
+        max = Math.max(max, rowMin);
+      }
+      if (rowMax !== undefined && Number.isFinite(rowMax)) {
+        min = Math.min(min, rowMax);
+        max = Math.max(max, rowMax);
+      }
+      if (rowLast !== undefined && Number.isFinite(rowLast)) {
+        min = Math.min(min, rowLast);
+        max = Math.max(max, rowLast);
+      }
     }
+    const limits: Limits | undefined = min <= max ? {min, max} : undefined;
 
     // timestampsRelNext[i] = timestampsRel[i+1], last element = effectiveEnd - start.
     const timestampsRelNext = new Float32Array(numRows);
@@ -1057,10 +1337,7 @@ export class CounterTrack implements TrackRenderer {
       maxDisplayValues,
       lastDisplayValues,
       lastDisplayValuesF64: lastCol,
-      limits: {
-        min,
-        max,
-      },
+      limits,
       globalLimits: table.globalLimits,
     };
   }
